@@ -52,7 +52,7 @@ GD automatiquement.
 
 ```mermaid
 flowchart LR
-  UI["Navigateur<br/>public/assets/app.js"] -->|JSON + CSRF| FC["Contrôleur<br/>public/index.php"]
+  UI["Navigateur<br/>assets/app.js"] -->|JSON + CSRF| FC["Contrôleur<br/>index.php (racine)"]
   FC --> API["app/Api.php"]
   API --> COL["app/Collection.php"]
   API --> IMP["app/Import.php"]
@@ -67,8 +67,10 @@ flowchart LR
 
 Règles tenues :
 
-- **seul `public/` est exposé** ; `config/`, `app/`, `var/`, `bin/` sont au-dessus
-  de la racine web ;
+- **la racine web est la racine du projet** (contrainte Infomaniak : `index.php`
+  doit être à la racine) ; `config/`, `app/`, `var/`, `bin/`, `deploy/` et `.git`
+  sont donc *sous* la racine web et protégés par le `.htaccess` racine, doublé
+  d'un `Require all denied` dans chaque dossier privé ;
 - **clé API uniquement côté serveur** ; `/api/meta` n'expose que le nom du
   fournisseur et du modèle ;
 - **métier / fournisseur séparés** : `app/Recognition.php` ignore quel modèle
@@ -79,8 +81,8 @@ Règles tenues :
 
 | Fichier | Rôle |
 | --- | --- |
-| `public/index.php` | contrôleur frontal : authentification, CSRF, routes |
-| `public/assets/{styles.css,app.js}` | interface (JS natif, collection en mémoire) |
+| `index.php` | contrôleur frontal : authentification, CSRF, routes |
+| `assets/{styles.css,app.js}` | interface (JS natif, collection en mémoire) |
 | `app/Api.php` | points d'entrée JSON |
 | `app/Collection.php` | modèle album, CRUD, doublons, export |
 | `app/Store.php` | verrou lecture-modification-écriture, remplacement atomique, sauvegarde |
@@ -93,8 +95,8 @@ Règles tenues :
 | `app/Views/*.php` | gabarits (coquille SPA, connexion, 404) |
 | `config/config.php` | configuration réelle (hors versionnement) |
 | `bin/{serve.sh,verify.php,test.php,password.php}` | outils de développement |
-| `public/.htaccess` | routage Apache, en-têtes, cache des assets |
-| `deploy/` | modèles `.htaccess` racine et `.user.ini` pour Infomaniak |
+| `.htaccess` | routage Apache, refus des dossiers privés, en-têtes, cache des assets |
+| `deploy/` | modèle `.user.ini` pour Infomaniak |
 | `DEPLOIEMENT.md` | procédure Infomaniak par SFTP |
 
 ## Le modèle de reconnaissance
@@ -197,8 +199,13 @@ proxy qui empêche tout accès direct aux fichiers stockés.
 ## Sécurité
 
 - mot de passe unique (hachage bcrypt) + session, verrouillage après 8 échecs ;
-- clés API hors du répertoire public et jamais renvoyées au navigateur ;
-- `config/`, `var/` inaccessibles par URL (hors racine web) ;
+- clés API hors d'atteinte du navigateur et jamais renvoyées au client ;
+- `.htaccess` racine : `Options -Indexes`, refus des fichiers cachés et des
+  extensions sensibles (`json`, `log`, `zip`, `ini`, `md`…), refus en `403` des
+  dossiers `app/`, `config/`, `var/`, `bin/`, `deploy/` et `.git` ; chaque dossier
+  privé porte en plus son propre `Require all denied` ;
+- erreurs PHP jamais affichées en production (`app.debug = false`), mais
+  journalisées dans `var/logs/php.log` et `var/logs/app.log` ;
 - format réel vérifié par `finfo` et `getimagesize`, taille et nombre de pixels
   contrôlés, noms de fichiers générés (jamais ceux du client) ;
 - CSRF sur toutes les modifications et suppressions ;

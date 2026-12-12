@@ -20,37 +20,61 @@ images avec un message explicite plutôt que d'échouer silencieusement.
 
 ## 2. Structure à téléverser
 
+Infomaniak impose `index.php` à la racine du site : la **racine web est donc la
+racine du projet**, et tout le code privé se trouve *sous* elle.
+
 ```
-<racine du site>/
-├── public/            ← seule partie exposée (racine web)
-│   ├── index.php
-│   ├── .htaccess
-│   └── assets/
-├── app/               ← code, hors racine web
+<racine du site>/        ← racine web
+├── index.php            ← contrôleur frontal
+├── .htaccess            ← indispensable : protège tout le reste
+├── assets/              ← CSS et JavaScript (seuls fichiers publics avec index.php)
+├── app/                 ← code PHP
 ├── config/
 │   ├── config.example.php
-│   └── config.php     ← configuration réelle, à créer sur le serveur
-├── bin/               ← outils, jamais appelés par le web
-├── deploy/            ← modèles .htaccess et .user.ini
-└── var/               ← données, photos, journaux (créé au besoin)
+│   └── config.php       ← configuration réelle, à créer sur le serveur
+├── bin/                 ← outils en ligne de commande
+├── deploy/              ← modèle .user.ini
+└── var/                 ← données, photos, journaux (créé au besoin)
 ```
 
 **Ne pas téléverser** : `var/`, `config/config.php`, `.git`.
 
-## 3. Répertoire racine du site
+## 3. Protection des dossiers privés
 
-Deux cas, selon ce que propose l'hébergement :
+Faute de pouvoir placer la racine web sur un sous-dossier, le `.htaccess` racine
+est la **seule** barrière HTTP devant `app/`, `config/`, `var/`, `bin/`,
+`deploy/` et `.git`. Il est fourni avec le projet et fait déjà tout :
 
-1. **La racine du site peut être réglée sur `public`** (recommandé, c'est le cas
-   chez Infomaniak dans *Site* → *Répertoire racine*). Rien d'autre à faire :
-   `app/`, `config/` et `var/` sont alors hors du répertoire web.
-2. **La racine du site ne peut pas être changée** : copier
-   `deploy/root.htaccess` à la racine du site sous le nom `.htaccess`. Il interdit
-   l'accès aux dossiers privés et sert tout depuis `public/`.
+- `Options -Indexes` : plus de listage de répertoire ;
+- refus (`403`) de `app/`, `config/`, `var/`, `data/`, `storage/`, `backup*/`,
+  `bin/`, `deploy/`, `src/`, `test*/`, `scripts/`, `vendor/`, `node_modules/` et
+  `.git` ;
+- refus des fichiers cachés et des extensions sensibles : `json`, `log`, `zip`,
+  `tar`, `gz`, `sqlite`, `db`, `sql`, `ini`, `sh`, `bak`, `old`, `orig`, `lock`,
+  `dist`, `example`, `md` ;
+- seuls `assets/` et `index.php` sont servis, le reste passe par le contrôleur
+  frontal.
 
-Vérifier ensuite que `https://exemple.ch/app/Api.php` et
-`https://exemple.ch/config/config.php` répondent **403** ou **404**, jamais le
-contenu du fichier.
+Chaque dossier privé contient en plus son propre `.htaccess` (`Require all
+denied`) : défense en profondeur si la configuration Apache du parent changeait.
+Vérifier que ces fichiers cachés ont bien été téléversés (`ls -a` en SFTP) : sans
+`.htaccess`, `config/config.php` et `var/data/collection.json` seraient
+téléchargeables.
+
+Contrôles à faire une fois en ligne — chacun doit répondre **403** ou **404**,
+jamais le contenu du fichier :
+
+- `https://exemple.ch/config/config.php`
+- `https://exemple.ch/config/config.example.php`
+- `https://exemple.ch/app/Api.php`
+- `https://exemple.ch/var/data/collection.json`
+- `https://exemple.ch/var/logs/app.log`
+- `https://exemple.ch/bin/serve.sh`
+
+Un `500 Internal Server Error` sur tout le site signale que l'hébergement
+refuse une directive (`Options` ou `Header`) : contacter le support Infomaniak
+ou retirer la ligne concernée du `.htaccess` racine, les refus d'accès restant
+assurés par les `.htaccess` de chaque dossier.
 
 ## 4. Téléversement par SFTP
 
@@ -79,6 +103,16 @@ EOF
 `var/` est exclu : il doit rester intact d'un déploiement à l'autre (données et
 photos de la collection). `config/config.php` est exclu aussi : la configuration
 du serveur (clé API, mot de passe) est créée une seule fois, à la main.
+
+Contrôler juste après le premier envoi que les `.htaccess` sont bien là (ce sont
+eux qui protègent le site) :
+
+```bash
+lftp -u "$USER","$PASS" "$SITE" -e "ls -a $REMOTE; ls -a $REMOTE/config; bye"
+```
+
+`var/` étant exclu du miroir, `var/.htaccess` n'est pas téléversé : aucune
+importance, le `.htaccess` racine refuse déjà tout le dossier `var/`.
 
 Première mise en place seulement, créer la configuration distante :
 
@@ -149,11 +183,12 @@ Tous les liens, redirections et URL d'images en tiennent compte.
    apparaît dans le bloc **Diagnostic**.
 4. `https://exemple.ch/api/export.csv` renvoie un refus tant qu'on n'est pas
    connecté (avec la session, il renvoie le CSV).
-5. `https://exemple.ch/var/logs/app.log` répond 403 ou 404.
+5. Les six URL privées de la section 3 répondent 403 ou 404.
 6. Recharger la page : la collection est toujours là (écriture JSON effective).
 
-En cas de page blanche : consulter `var/logs/app.log` puis passer
-`'debug' => true` dans `config/config.php` pour afficher l'erreur.
+En cas de page blanche : consulter `var/logs/app.log` et `var/logs/php.log` (les
+erreurs ne sont jamais affichées en production), puis passer `'debug' => true`
+dans `config/config.php` pour afficher l'erreur le temps du diagnostic.
 
 ## 9. Mise à jour
 

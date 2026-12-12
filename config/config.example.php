@@ -24,7 +24,7 @@ return [
 
     'paths' => [
         'root' => $root,
-        'public' => $root . '/public',
+        'web' => $root,                // racine web (index.php, assets/)
         'var' => $root . '/var',
         'data' => $root . '/var/data',
         'imports' => $root . '/var/data/imports',

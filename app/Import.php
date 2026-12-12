@@ -81,7 +81,7 @@ final class Import
                 continue;
             }
             $summary = self::summary($data);
-            if ($summary['remaining'] > 0) {
+            if (($summary['progress']['remaining'] ?? 0) > 0) {
                 $out[] = $summary;
             }
         }

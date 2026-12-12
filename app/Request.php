@@ -30,6 +30,11 @@ final class Request
             $path = substr($path, strlen($base));
         }
 
+        // Accès direct au contrôleur : /index.php équivaut à la racine.
+        if ($path === '/index.php' || str_starts_with($path, '/index.php/')) {
+            $path = substr($path, strlen('/index.php'));
+        }
+
         $path = '/' . trim($path, '/');
 
         return $path === '/' ? '/' : rtrim($path, '/');

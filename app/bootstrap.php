@@ -41,24 +41,37 @@ if (!is_array($config)) {
 Config::load($config);
 date_default_timezone_set('UTC');
 
-if ((bool) Config::get('app.debug', false)) {
-    error_reporting(E_ALL);
-    ini_set('display_errors', '1');
-} else {
-    error_reporting(E_ALL);
-    ini_set('display_errors', '0');
-}
+$debug = (bool) Config::get('app.debug', false);
+$logs = Config::path('logs');
 
-Log::init(Config::path('logs') . '/app.log');
+// Production : aucune trace affichée au visiteur, mais tout est journalisé.
+error_reporting(E_ALL);
+ini_set('display_errors', $debug ? '1' : '0');
+ini_set('display_startup_errors', $debug ? '1' : '0');
+ini_set('log_errors', '1');
+ini_set('error_log', $logs . '/php.log');
 
-set_exception_handler(static function (Throwable $error): void {
+Log::init($logs . '/app.log');
+
+set_exception_handler(static function (Throwable $error) use ($debug): void {
     Log::error($error->getMessage(), ['file' => $error->getFile(), 'line' => $error->getLine()]);
+
+    $path = parse_url((string) ($_SERVER['REQUEST_URI'] ?? '/'), PHP_URL_PATH);
+    $wantsJson = is_string($path) && str_starts_with($path, '/api/');
+
     if (!headers_sent()) {
         http_response_code(500);
-        header('Content-Type: application/json; charset=utf-8');
+        header($wantsJson
+            ? 'Content-Type: application/json; charset=utf-8'
+            : 'Content-Type: text/html; charset=utf-8');
     }
-    echo json_encode(
-        ['error' => (bool) Config::get('app.debug', false) ? $error->getMessage() : 'Erreur serveur.'],
-        JSON_UNESCAPED_UNICODE,
-    );
+
+    $message = $debug ? $error->getMessage() : 'Erreur serveur.';
+
+    echo $wantsJson
+        ? json_encode(['error' => $message], JSON_UNESCAPED_UNICODE)
+        : '<!doctype html><html lang="fr"><meta charset="utf-8"><title>Erreur</title>'
+            . '<p style="font-family:system-ui,sans-serif;padding:2rem">'
+            . htmlspecialchars($message, ENT_QUOTES, 'UTF-8')
+            . '</p></html>';
 });

@@ -38,7 +38,7 @@ final class View
     /** Version d'asset pour éviter les caches trop longs après mise à jour. */
     public static function asset(string $file): string
     {
-        $path = Config::path('public') . '/' . ltrim($file, '/');
+        $path = Config::path('web') . '/' . ltrim($file, '/');
         $version = is_file($path) ? (string) filemtime($path) : '1';
 
         return self::url('/' . ltrim($file, '/')) . '?v=' . $version;

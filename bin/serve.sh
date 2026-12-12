@@ -21,5 +21,5 @@ exec php -d upload_max_filesize=12M \
     -d memory_limit=256M \
     -d max_execution_time=120 \
     -S "localhost:${PORT}" \
-    -t "${ROOT}/public" \
-    "${ROOT}/public/index.php"
+    -t "${ROOT}" \
+    "${ROOT}/index.php"

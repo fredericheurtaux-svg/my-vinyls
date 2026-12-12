@@ -1,0 +1,55 @@
+# ---------------------------------------------------------------------------
+# « Mes vinyles » — racine web de l'application (Apache 2.4 / Infomaniak)
+#
+# index.php est le seul point d'entrée. Les dossiers de travail (app, config,
+# var, bin, deploy, .git) se trouvent sous cette racine : ils sont donc
+# interdits explicitement ci-dessous.
+# ---------------------------------------------------------------------------
+
+DirectoryIndex index.php
+Options -Indexes
+
+# --- En-têtes de sécurité --------------------------------------------------
+<IfModule mod_headers.c>
+    Header always set X-Content-Type-Options "nosniff"
+    Header always set X-Frame-Options "SAMEORIGIN"
+    Header always set Referrer-Policy "same-origin"
+</IfModule>
+
+# --- Compression et cache des assets ---------------------------------------
+<IfModule mod_deflate.c>
+    AddOutputFilterByType DEFLATE text/css application/javascript application/json
+</IfModule>
+
+<IfModule mod_expires.c>
+    ExpiresActive On
+    ExpiresByType text/css "access plus 7 days"
+    ExpiresByType application/javascript "access plus 7 days"
+</IfModule>
+
+# --- Interdiction par extension (données, sauvegardes, journaux) -----------
+<FilesMatch "(?i)\.(json|log|zip|tar|gz|tgz|sqlite3?|db|sql|ini|sh|bak|old|orig|lock|dist|example|md)$">
+    <IfModule mod_authz_core.c>
+        Require all denied
+    </IfModule>
+    <IfModule !mod_authz_core.c>
+        Order allow,deny
+        Deny from all
+    </IfModule>
+</FilesMatch>
+
+<IfModule mod_rewrite.c>
+    RewriteEngine On
+
+    # 1. Fichiers cachés : .git, .env, .htaccess, .gitignore…
+    RewriteRule (^|/)\. - [F]
+
+    # 2. Dossiers privés : aucun accès direct, ni listing, ni exécution.
+    RewriteRule ^(app|config|var|data|storage|backup|backups|bin|deploy|src|test|tests|scripts|node_modules|vendor)(/|$) - [F,NC]
+
+    # 3. Assets réels servis tels quels (CSS, JS).
+    RewriteRule ^assets/ - [L]
+
+    # 4. Tout le reste (pages, /api, /media) vers le contrôleur frontal.
+    RewriteRule ^ index.php [L]
+</IfModule>

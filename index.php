@@ -3,10 +3,10 @@
 declare(strict_types=1);
 
 /**
- * Contrôleur frontal unique.
+ * Contrôleur frontal unique, à la racine du projet (exigence Infomaniak).
  *
- * Le serveur web local peut être lancé avec :
- *   php -S localhost:8080 -t public public/index.php
+ * Le serveur web local est lancé par `bin/serve.sh` :
+ *   php -S localhost:8080 -t <racine> <racine>/index.php
  */
 
 use Vinyle\Ai\ProviderError;
@@ -23,15 +23,18 @@ use Vinyle\Response;
 use Vinyle\Router;
 use Vinyle\View;
 
-// Serveur de développement : laisser PHP servir les fichiers statiques.
+// Serveur de développement : ne servir que `assets/`, comme la règle .htaccess en production.
 if (PHP_SAPI === 'cli-server') {
-    $requested = parse_url((string) ($_SERVER['REQUEST_URI'] ?? '/'), PHP_URL_PATH);
-    if (is_string($requested) && $requested !== '/' && is_file(__DIR__ . $requested)) {
+    $requested = (string) parse_url((string) ($_SERVER['REQUEST_URI'] ?? '/'), PHP_URL_PATH);
+    if (str_starts_with($requested, '/assets/')
+        && !str_contains($requested, '..')
+        && is_file(__DIR__ . $requested)
+    ) {
         return false;
     }
 }
 
-require __DIR__ . '/../app/bootstrap.php';
+require __DIR__ . '/app/bootstrap.php';
 
 Auth::start();
 
@@ -134,8 +137,7 @@ if (str_starts_with($path, '/api/')) {
 
 // --- Application ------------------------------------------------------------
 if ($path !== '/') {
-    http_response_code(404);
-    Response::html(View::render('not-found'));
+    Response::html(View::render('not-found'), 404);
 }
 
 Response::html(View::render('app', [
