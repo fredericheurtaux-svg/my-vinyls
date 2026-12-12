@@ -1,0 +1,278 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Vinyle;
+
+/**
+ * Collection de vinyles (var/data/collection.json).
+ *
+ * La collection entière est chargée côté navigateur : le serveur ne sert donc
+ * que pour les écritures (ajout, correction, suppression) et l'export.
+ * Les pochettes sont référencées par leur nom de fichier dans var/media.
+ */
+final class Collection
+{
+    public const PENDING = 'pending';
+    public const VALIDATED = 'validated';
+
+    /** @return array{version: int, updated_at: ?string, albums: list<array<string, mixed>>} */
+    public static function read(): array
+    {
+        $data = Store::collection()->read();
+        $albums = is_array($data['albums'] ?? null) ? $data['albums'] : [];
+
+        return [
+            'version' => (int) ($data['version'] ?? 1),
+            'updated_at' => is_string($data['updated_at'] ?? null) ? $data['updated_at'] : null,
+            'albums' => array_values(array_filter($albums, 'is_array')),
+        ];
+    }
+
+    /** @return list<array<string, mixed>> */
+    public static function albums(): array
+    {
+        return self::read()['albums'];
+    }
+
+    /** @return array<string, mixed>|null */
+    public static function find(string $id): ?array
+    {
+        foreach (self::albums() as $album) {
+            if (($album['id'] ?? null) === $id) {
+                return $album;
+            }
+        }
+
+        return null;
+    }
+
+    /** @param array<string, mixed> $input */
+    public static function insert(array $input): array
+    {
+        $album = self::build($input);
+
+        Store::collection()->mutate(static function (array $data) use ($album): array {
+            $albums = is_array($data['albums'] ?? null) ? $data['albums'] : [];
+            $albums[] = $album;
+            $data['albums'] = array_values($albums);
+            $data['version'] = (int) ($data['version'] ?? 1);
+            $data['updated_at'] = Text::nowIso();
+
+            return $data;
+        });
+
+        return $album;
+    }
+
+    /**
+     * Applique une correction manuelle. Les champs absents sont conservés.
+     *
+     * @param array<string, mixed> $patch
+     * @return array<string, mixed>|null
+     */
+    public static function update(string $id, array $patch): ?array
+    {
+        $updated = null;
+
+        Store::collection()->mutate(static function (array $data) use ($id, $patch, &$updated): array {
+            foreach ((array) ($data['albums'] ?? []) as $index => $album) {
+                if (!is_array($album) || ($album['id'] ?? null) !== $id) {
+                    continue;
+                }
+                $updated = self::applyPatch($album, $patch);
+                $data['albums'][$index] = $updated;
+            }
+            if ($updated !== null) {
+                $data['updated_at'] = Text::nowIso();
+            }
+
+            return $data;
+        });
+
+        return $updated;
+    }
+
+    /** @return array<string, mixed>|null album supprimé */
+    public static function remove(string $id): ?array
+    {
+        $removed = null;
+
+        Store::collection()->mutate(static function (array $data) use ($id, &$removed): array {
+            $kept = [];
+            foreach ((array) ($data['albums'] ?? []) as $album) {
+                if (is_array($album) && ($album['id'] ?? null) === $id) {
+                    $removed = $album;
+                    continue;
+                }
+                $kept[] = $album;
+            }
+            if ($removed !== null) {
+                $data['albums'] = array_values($kept);
+                $data['updated_at'] = Text::nowIso();
+            }
+
+            return $data;
+        });
+
+        return $removed;
+    }
+
+    /**
+     * Construit un enregistrement complet à partir d'un résultat de
+     * reconnaissance ou d'une saisie manuelle.
+     *
+     * @param array<string, mixed> $input
+     * @return array<string, mixed>
+     */
+    public static function build(array $input): array
+    {
+        $artist = Text::clean($input['artist'] ?? null);
+        $title = Text::clean($input['album'] ?? $input['title'] ?? null);
+
+        return [
+            'id' => is_string($input['id'] ?? null) ? $input['id'] : Text::uuid(),
+            'artist' => $artist,
+            'album' => $title,
+            'year' => self::cleanYear($input['year'] ?? null),
+            'genres' => self::cleanList($input['genres'] ?? []),
+            'styles' => self::cleanList($input['styles'] ?? []),
+            'media' => [
+                'original' => self::fileName($input['media']['original'] ?? null),
+                'cover' => self::fileName($input['media']['cover'] ?? null),
+                'thumb' => self::fileName($input['media']['thumb'] ?? null),
+            ],
+            'musicbrainz_id' => Text::clean($input['musicbrainz_id'] ?? null, 64),
+            'discogs_id' => Text::clean($input['discogs_id'] ?? null, 64),
+            'added_at' => is_string($input['added_at'] ?? null) ? $input['added_at'] : Text::nowIso(),
+            'updated_at' => Text::nowIso(),
+            'status' => in_array($input['status'] ?? null, [self::PENDING, self::VALIDATED], true)
+                ? $input['status']
+                : self::PENDING,
+            'category' => Text::clean($input['category'] ?? null, 60),
+            'comment' => Text::clean($input['comment'] ?? null, 1000),
+            'search' => Text::normalize((string) $artist) . ' ' . Text::normalize((string) $title),
+            'fingerprint' => Text::fingerprint($artist, $title),
+            // Structure extensible pour la valorisation financière future.
+            'market' => [
+                'value_eur' => is_numeric($input['market']['value_eur'] ?? null)
+                    ? round((float) $input['market']['value_eur'], 2)
+                    : null,
+                'checked_at' => is_string($input['market']['checked_at'] ?? null) ? $input['market']['checked_at'] : null,
+            ],
+            'analysis' => self::cleanAnalysis($input['analysis'] ?? null),
+        ];
+    }
+
+    /**
+     * @param array<string, mixed> $album
+     * @param array<string, mixed> $patch
+     * @return array<string, mixed>
+     */
+    private static function applyPatch(array $album, array $patch): array
+    {
+        foreach (['artist', 'album', 'category', 'comment', 'musicbrainz_id', 'discogs_id'] as $key) {
+            if (array_key_exists($key, $patch)) {
+                $limit = in_array($key, ['comment'], true) ? 1000 : (in_array($key, ['category'], true) ? 60 : 200);
+                $album[$key] = Text::clean($patch[$key], $limit);
+            }
+        }
+
+        if (array_key_exists('year', $patch)) {
+            $album['year'] = self::cleanYear($patch['year']);
+        }
+        if (array_key_exists('genres', $patch)) {
+            $album['genres'] = self::cleanList($patch['genres']);
+        }
+        if (array_key_exists('styles', $patch)) {
+            $album['styles'] = self::cleanList($patch['styles']);
+        }
+        if (array_key_exists('status', $patch) && in_array($patch['status'], [self::PENDING, self::VALIDATED], true)) {
+            $album['status'] = $patch['status'];
+        }
+        if (array_key_exists('analysis', $patch)) {
+            $album['analysis'] = self::cleanAnalysis($patch['analysis']);
+        }
+
+        $album['search'] = Text::normalize((string) ($album['artist'] ?? '')) . ' ' . Text::normalize((string) ($album['album'] ?? ''));
+        $album['fingerprint'] = Text::fingerprint($album['artist'] ?? null, $album['album'] ?? null);
+        $album['updated_at'] = Text::nowIso();
+
+        return $album;
+    }
+
+    /** @return list<string> */
+    private static function cleanList(mixed $value): array
+    {
+        if (is_string($value)) {
+            $value = preg_split('/[,;]/', $value) ?: [];
+        }
+        if (!is_array($value)) {
+            return [];
+        }
+        $out = [];
+        foreach ($value as $item) {
+            $clean = Text::clean(is_string($item) ? $item : null, 60);
+            if ($clean !== null) {
+                $out[$clean] = true;
+            }
+        }
+
+        return array_keys($out);
+    }
+
+    private static function cleanYear(mixed $value): ?int
+    {
+        if (!is_numeric($value)) {
+            return null;
+        }
+        $year = (int) $value;
+
+        return $year < 1900 || $year > (int) date('Y') + 1 ? null : $year;
+    }
+
+    private static function fileName(mixed $value): ?string
+    {
+        if (!is_string($value) || $value === '') {
+            return null;
+        }
+        $name = basename($value);
+
+        return preg_match('/^[A-Za-z0-9._-]+$/', $name) === 1 ? $name : null;
+    }
+
+    /**
+     * Métriques de reconnaissance conservées pour le diagnostic.
+     *
+     * @return array<string, mixed>|null
+     */
+    private static function cleanAnalysis(mixed $analysis): ?array
+    {
+        if (!is_array($analysis)) {
+            return null;
+        }
+
+        return [
+            'provider' => $analysis['provider'] ?? null,
+            'model' => $analysis['model'] ?? null,
+            'resolution' => $analysis['resolution'] ?? null,
+            'detail' => $analysis['detail'] ?? null,
+            'latency_ms' => (int) ($analysis['latency_ms'] ?? 0),
+            'total_ms' => (int) ($analysis['total_ms'] ?? 0),
+            'sent_bytes' => (int) ($analysis['sent_bytes'] ?? 0),
+            'sent_width' => (int) ($analysis['sent_width'] ?? 0),
+            'sent_height' => (int) ($analysis['sent_height'] ?? 0),
+            'prompt_tokens' => (int) ($analysis['prompt_tokens'] ?? 0),
+            'completion_tokens' => (int) ($analysis['completion_tokens'] ?? 0),
+            'cache_hit_tokens' => (int) ($analysis['cache_hit_tokens'] ?? 0),
+            'image_tokens_est' => (int) ($analysis['image_tokens_est'] ?? 0),
+            'cost_usd' => (float) ($analysis['cost_usd'] ?? 0),
+            'rate' => $analysis['rate'] ?? null,
+            'confidence' => is_numeric($analysis['confidence'] ?? null) ? (float) $analysis['confidence'] : null,
+            'notes' => $analysis['notes'] ?? null,
+            'is_cover' => is_bool($analysis['is_cover'] ?? null) ? $analysis['is_cover'] : null,
+            'raw_json' => $analysis['raw_json'] ?? null,
+            'created_at' => $analysis['created_at'] ?? null,
+        ];
+    }
+}

@@ -1,0 +1,15 @@
+# À copier à la racine du site SI le répertoire racine ne peut pas être réglé
+# sur « public ». Renommer en « .htaccess ».
+# Si la racine du site pointe déjà sur public/, ce fichier est inutile.
+Options -Indexes
+
+<IfModule mod_rewrite.c>
+    RewriteEngine On
+
+    # Dossiers privés : jamais accessibles par URL.
+    RewriteRule ^(app|config|var|bin|deploy)(/|$) - [F,L]
+
+    # Le reste est servi depuis public/.
+    RewriteCond %{REQUEST_URI} !^/public/
+    RewriteRule ^(.*)$ public/$1 [L]
+</IfModule>

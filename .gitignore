@@ -1,0 +1,6 @@
+*.log
+.DS_Store
+
+# Application PHP : configuration personnelle et données d'exécution
+config/config.php
+var/

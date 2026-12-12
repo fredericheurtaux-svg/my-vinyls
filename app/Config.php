@@ -1,0 +1,49 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Vinyle;
+
+/**
+ * Accès à la configuration par clé pointée : Config::get('ai.deepseek.model').
+ */
+final class Config
+{
+    /** @var array<string, mixed> */
+    private static array $data = [];
+
+    /** @param array<string, mixed> $data */
+    public static function load(array $data): void
+    {
+        self::$data = $data;
+    }
+
+    public static function get(string $key, mixed $default = null): mixed
+    {
+        $value = self::$data;
+        foreach (explode('.', $key) as $part) {
+            if (!is_array($value) || !array_key_exists($part, $value)) {
+                return $default;
+            }
+            $value = $value[$part];
+        }
+
+        return $value;
+    }
+
+    /**
+     * Chemin absolu garanti existant (créé au besoin).
+     */
+    public static function path(string $key): string
+    {
+        $path = (string) self::get('paths.' . $key, '');
+        if ($path === '') {
+            throw new \RuntimeException("Chemin de configuration inconnu : $key");
+        }
+        if (!is_dir($path) && !mkdir($path, 0o775, true) && !is_dir($path)) {
+            throw new \RuntimeException("Impossible de créer le répertoire : $path");
+        }
+
+        return $path;
+    }
+}
