@@ -15,6 +15,7 @@ use Vinyle\Auth;
 use Vinyle\Collection;
 use Vinyle\Config;
 use Vinyle\Csrf;
+use Vinyle\DiscographyError;
 use Vinyle\HttpException;
 use Vinyle\Media;
 use Vinyle\NotFoundException;
@@ -111,6 +112,9 @@ if (str_starts_with($path, '/api/')) {
     $router->add('POST', '/api/valuation', static fn (): never => Api::valueAlbums());
     $router->add('GET', '/api/usage', static fn (): never => Api::usage());
 
+    $router->add('GET', '/api/artists/search', static fn (): never => Api::searchArtists());
+    $router->add('GET', '/api/artists/{id}/albums', static fn (array $p): never => Api::artistAlbums((string) $p['id']));
+
     $router->add('POST', '/api/imports', static fn (): never => Api::createImport());
     $router->add('GET', '/api/imports', static fn (): never => Api::listImports());
     $router->add('GET', '/api/imports/{id}', static fn (array $p): never => Api::importState((string) $p['id']));
@@ -128,6 +132,8 @@ if (str_starts_with($path, '/api/')) {
     } catch (NotFoundException $error) {
         Response::error($error->getMessage(), 404);
     } catch (ProviderError $error) {
+        Response::error($error->getMessage(), 502, ['reason' => $error->reason()]);
+    } catch (DiscographyError $error) {
         Response::error($error->getMessage(), 502, ['reason' => $error->reason()]);
     } catch (HttpException $error) {
         Response::error('Service de reconnaissance injoignable.', 504, ['reason' => $error->reason()]);

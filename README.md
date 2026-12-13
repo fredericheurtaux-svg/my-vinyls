@@ -67,12 +67,17 @@ flowchart LR
   API --> COL["app/Collection.php"]
   API --> IMP["app/Import.php"]
   API --> VAL["app/Valuation.php"]
+  API --> DIS["app/Discography.php"]
+  DIS --> SRC["app/DiscographySource.php"]
+  SRC --> MB["app/MusicBrainz.php"]
   COL --> ST["app/Store.php<br/>verrou + écriture atomique"]
   IMP --> REC["app/Recognition.php"]
   REC --> IMG["app/Images.php (GD)"]
   REC --> AI["app/Ai/"]
   VAL --> AI
   AI -->|HTTPS cURL| DS["DeepSeek<br/>vision + estimation"]
+  MB -->|HTTPS cURL| MBS["MusicBrainz"]
+  MB --> CA[("var/data/discography-cache.json")]
   ST --> J[("var/data/collection.json")]
   IMG --> M[("var/media/")]
 ```
@@ -101,6 +106,8 @@ Règles tenues :
 | `app/Import.php` | import reprenable, une photo par requête |
 | `app/Recognition.php` | compression → fournisseur → normalisation → mesures |
 | `app/Valuation.php` | valorisation par lots, normalisation des fourchettes |
+| `app/Discography.php` | métier discographie : filtres, dédoublonnage, tri, genres |
+| `app/{DiscographySource,MusicBrainz,DiscographyError,Cache}.php` | fournisseur MusicBrainz interchangeable + cache local |
 | `app/Usage.php` | journal de consommation par catégorie, agrégation et total |
 | `app/Images.php` | GD : orientation, compression, miniature |
 | `app/Ai/{Provider,Estimator,DeepSeek,Mock,Factory}.php` | couche fournisseur interchangeable (vision + estimation) |
@@ -158,6 +165,55 @@ changement de filtre :
 La valorisation affichée sur l'écran principal est purement locale : elle porte
 sur **tous les albums correspondant aux filtres actifs**, jamais sur la sélection
 ni sur la zone visible, et ne déclenche aucun appel facturé.
+
+## Recherche dans la discographie
+
+La reconnaissance automatique se trompe parfois sur le titre exact. Le bouton
+loupe placé à côté du champ **Album** (formulaire d'ajout et de modification)
+interroge donc **MusicBrainz** pour proposer la discographie de l'artiste saisi,
+sans consommer un seul token.
+
+**Source retenue : MusicBrainz.** Gratuite, sans clé, exhaustive, avec gestion de
+l'homonymie par score de pertinence et genres/styles normalisés. Discogs a été
+écarté : il exige une clé *et* un secret absents de la configuration, et son
+quota d'appels est bien plus contraignant pour un usage occasionnel.
+
+Déroulé :
+
+1. `GET /api/artists/search?name=…` propose les artistes homonymes ;
+   un seul candidat — ou un candidat à score ≥ 95 détaché de plus de 10 points —
+   est retenu d'office ;
+2. `GET /api/artists/{id}/albums` renvoie les albums, EP, live et compilations,
+   dédoublonnés par titre normalisé (rééditions, pressages et éditions
+   internationales fusionnés), triés par année de sortie, avec un drapeau
+   `vinyl` par album, l'année de **sortie originale** et les genres/styles ;
+3. la modale affiche pochette, titre, année, type et genres, avec un filtre par
+   titre (« 23 sur 143 albums ») et une case « édition vinyle » ;
+4. un clic renseigne artiste (orthographe de référence), album, année,
+   `musicbrainz_id` et **fusionne** les genres avec la saisie existante, sans
+   doublon ni casse modifiée. La photo d'origine n'est jamais touchée.
+
+Tout reste modifiable à la main. La recherche n'est déclenchée que sur clic.
+
+Limites assumées :
+
+- 1 requête/seconde imposée par MusicBrainz (`min_interval_ms`, 1100 ms) et
+  `User-Agent` obligatoire — **à personnaliser au déploiement** ;
+- le filtre serveur `format:Vinyl` est très incomplet : le vinyle est donc
+  détecté à part et filtré à l'interface, d'où la note « filtre vinyle
+  incomplet » ;
+- MusicBrainz répond parfois `503 busy` : trois reprises, puis réponse
+  **partielle** (`partial: true`) plutôt qu'un échec — les pages déjà obtenues
+  sont conservées et l'interface le signale ;
+- les genres sont souvent absents et les pochettes Cover Art Archive souvent
+  manquantes (404 géré silencieusement) ;
+- **l'année renvoyée est celle de la sortie originale du disque, pas l'année de
+  pressage du vinyle possédé** : elle est affichée telle quelle et reste
+  modifiable.
+
+Résultats mis en cache dans `var/data/discography-cache.json` (30 jours,
+120 entrées max, purge des plus anciennes) : une même discographie n'est jamais
+redemandée deux fois.
 
 ## Suivi de la consommation
 
@@ -274,6 +330,8 @@ Recherche : insensible aux accents et à la casse, sans appel serveur —
 | `POST` | `/api/albums/owner` | affecte un propriétaire à plusieurs albums |
 | `POST` | `/api/valuation` | valorisation par lots (`ids`, `skip_valued`) ou collection entière (`scope: "collection"`, `offset`, `limit`) |
 | `GET` | `/api/usage` | consommation par catégorie + total général |
+| `GET` | `/api/artists/search` | recherche d'artiste (`name`) — MusicBrainz, questions d'homonymie |
+| `GET` | `/api/artists/{id}/albums` | discographie d'un artiste (`name` en query, pour le repli) |
 | `DELETE` | `/api/albums/{id}` | suppression (album + fichiers) |
 | `GET` | `/api/export.csv` | inventaire CSV (BOM, `;`, 17 colonnes) |
 | `GET` | `/api/backup` | sauvegarde ZIP (collection + photos) |
@@ -302,8 +360,11 @@ proxy qui empêche tout accès direct aux fichiers stockés.
 - une centaine de vinyles visés : la collection entière est chargée en mémoire,
   au-delà de quelques milliers d'albums il faudrait paginer ;
 - l'état de verrouillage de connexion est global (usage personnel) ;
-- pas encore d'enrichissement MusicBrainz / Discogs, ni de classification de
-  rangement : les champs existent dans le JSON mais ne sont pas alimentés ;
+- pas encore de classification de rangement ni d'estimation de valeur globale :
+  les champs existent dans le JSON mais ne sont pas alimentés ;
+- la discographie dépend de MusicBrainz : pas de genres pour certains artistes,
+  pochettes souvent absentes, réponses parfois partielles (503) — sans impact
+  sur la saisie manuelle, qui reste toujours possible.
 - la valorisation ne s'appuie que sur l'artiste, le titre et l'année : le
   pressage et l'état du disque ne sont pas connus, la fourchette reste
   indicative et ne distingue pas les éditions rares.

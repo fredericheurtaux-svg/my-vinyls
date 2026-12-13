@@ -437,13 +437,22 @@
                 ${cover ? `<img class="cover-lg" src="${esc(cover)}" alt="">` : ''}
                 <form class="stack" id="album-form">
                     <label>Artiste<input type="text" name="artist" value="${esc(album.artist || '')}" required></label>
-                    <label>Album<input type="text" name="album" value="${esc(album.album || '')}"></label>
+                    <div class="field">
+                        <label for="edit-album">Album</label>
+                        <div class="field-row">
+                            <input type="text" id="edit-album" name="album" value="${esc(album.album || '')}">
+                            <button type="button" class="icon" id="find-albums" title="Rechercher les albums" aria-label="Rechercher les albums" disabled>
+                                <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="M16.2 16.2 20.5 20.5"/></svg>
+                            </button>
+                        </div>
+                    </div>
                     <label>Année<input type="number" name="year" min="1900" max="2100" inputmode="numeric" value="${esc(album.year || '')}"></label>
                     <label>Genres et styles<input type="text" name="genres" value="${esc([...(album.genres || []), ...(album.styles || [])].join(', '))}" placeholder="rock, pop, jazz…"></label>
                     <label>Propriétaire<input type="text" name="owner" list="owner-list" value="${esc(album.owner || '')}" placeholder="Facultatif" autocomplete="off"></label>
                     <datalist id="owner-list">${owners().map((name) => `<option value="${esc(name)}"></option>`).join('')}</datalist>
                     <label>Rangement<input type="text" name="category" value="${esc(album.category || '')}" placeholder="Facultatif"></label>
                     <label>Commentaire<textarea name="comment" placeholder="Facultatif">${esc(album.comment || '')}</textarea></label>
+                    <input type="hidden" name="musicbrainz_id" value="${esc(album.musicbrainz_id || '')}">
                     <p class="muted" id="form-error" hidden></p>
                     <div class="actions">
                         <button type="submit" class="primary">Enregistrer</button>
@@ -455,13 +464,69 @@
 
         sheet.querySelectorAll('[data-close]').forEach((button) => button.addEventListener('click', closeSheet));
         const form = sheet.querySelector('#album-form');
+        const artistInput = form.querySelector('[name="artist"]');
+        const albumInput = form.querySelector('[name="album"]');
+        const yearInput = form.querySelector('[name="year"]');
+        const genreInput = form.querySelector('[name="genres"]');
+        const mbidInput = form.querySelector('[name="musicbrainz_id"]');
+        const findButton = form.querySelector('#find-albums');
+
+        // Les styles déjà enregistrés restent des styles : la saisie unique
+        // « genres, styles » les répartit à l'enregistrement.
+        const knownStyles = new Set((album.styles || []).map((value) => normalize(value)));
+
+        const syncFind = () => {
+            findButton.disabled = artistInput.value.trim() === '';
+        };
+        artistInput.addEventListener('input', syncFind);
+        syncFind();
+
+        findButton.addEventListener('click', () => {
+            openDiscography(artistInput.value.trim(), (pick) => {
+                if (pick.artist) artistInput.value = pick.artist;
+                if (pick.title) albumInput.value = pick.title;
+                if (pick.year) yearInput.value = String(pick.year);
+                if (pick.musicbrainz_id && mbidInput.value.trim() === '') {
+                    mbidInput.value = pick.musicbrainz_id;
+                }
+
+                const tokens = String(genreInput.value || '')
+                    .split(',')
+                    .map((value) => value.trim())
+                    .filter(Boolean);
+                const seen = new Set(tokens.map((value) => normalize(value)));
+
+                // Fusion et non remplacement : les genres déjà saisis sont conservés.
+                const merge = (values, asStyle) => (values || []).forEach((value) => {
+                    const key = normalize(value);
+                    if (key === '' || seen.has(key)) return;
+                    seen.add(key);
+                    if (asStyle) knownStyles.add(key);
+                    tokens.push(value);
+                });
+                merge(pick.genres, false);
+                merge(pick.styles, true);
+
+                genreInput.value = tokens.join(', ');
+                syncFind();
+            });
+        });
+
         form.addEventListener('submit', async (event) => {
             event.preventDefault();
             const data = new FormData(form);
-            const genres = String(data.get('genres') || '')
+            const genres = [];
+            const styles = [];
+            String(data.get('genres') || '')
                 .split(',')
                 .map((value) => value.trim())
-                .filter(Boolean);
+                .filter(Boolean)
+                .forEach((token) => {
+                    const key = normalize(token);
+                    if (genres.some((value) => normalize(value) === key)) return;
+                    if (styles.some((value) => normalize(value) === key)) return;
+                    (knownStyles.has(key) ? styles : genres).push(token);
+                });
             const year = String(data.get('year') || '').trim();
 
             const patch = {
@@ -469,7 +534,8 @@
                 album: String(data.get('album') || '').trim(),
                 year: year === '' ? null : Number(year),
                 genres,
-                styles: [],
+                styles,
+                musicbrainz_id: String(data.get('musicbrainz_id') || '').trim(),
                 owner: String(data.get('owner') || '').trim(),
                 category: String(data.get('category') || '').trim(),
                 comment: String(data.get('comment') || '').trim(),
@@ -487,6 +553,242 @@
                 target.textContent = error.message;
             }
         });
+    }
+
+    // --- Discographie (MusicBrainz, appelé depuis le serveur) ----------------
+
+    let picker = null;
+
+    function pickerElement() {
+        if (picker) return picker;
+
+        picker = document.createElement('dialog');
+        picker.className = 'sheet picker';
+        picker.innerHTML = `
+            <div class="sheet-head">
+                <h2 id="picker-title">Albums</h2>
+                <button type="button" class="icon" data-close aria-label="Fermer">&times;</button>
+            </div>
+            <div class="sheet-body" id="picker-body"></div>
+        `;
+        document.body.appendChild(picker);
+        picker.querySelector('.sheet-head [data-close]').addEventListener('click', closePicker);
+        picker.addEventListener('cancel', (event) => {
+            event.preventDefault();
+            closePicker();
+        });
+        picker.addEventListener('click', (event) => {
+            if (event.target === picker) closePicker();
+        });
+
+        return picker;
+    }
+
+    function closePicker() {
+        if (picker && picker.open) picker.close();
+    }
+
+    function showPicker(title, html) {
+        const element = pickerElement();
+        element.querySelector('#picker-title').textContent = title;
+        element.querySelector('#picker-body').innerHTML = html;
+        if (!element.open) element.showModal();
+        element.scrollTop = 0;
+    }
+
+    function showPickerRetry(title, message, retry) {
+        showPicker(title, `
+            <p class="alert">${esc(message)}</p>
+            <div class="actions">
+                <button type="button" class="ghost" id="picker-retry">Réessayer</button>
+                <button type="button" class="ghost" data-close>Fermer</button>
+            </div>
+        `);
+        const body = pickerElement().querySelector('#picker-body');
+        body.querySelector('#picker-retry').addEventListener('click', retry);
+        body.querySelectorAll('[data-close]').forEach((button) => button.addEventListener('click', closePicker));
+    }
+
+    async function readJson(path) {
+        const response = await fetch(basePath + path, {
+            headers: { 'Accept': 'application/json' },
+            credentials: 'same-origin',
+        });
+        const raw = await response.text();
+        let data = null;
+        try { data = raw ? JSON.parse(raw) : null; } catch { data = null; }
+
+        if (response.status === 401) {
+            window.location.href = basePath + '/login';
+        }
+
+        return { ok: response.ok, status: response.status, data };
+    }
+
+    function discographyError(status, data) {
+        const reason = data ? data.reason : null;
+        if (reason === 'busy') return 'MusicBrainz est momentanément indisponible. Réessayez dans quelques secondes.';
+        if (reason === 'not_found') return 'Artiste introuvable sur MusicBrainz.';
+        if (status === 504) return 'La recherche a dépassé le temps imparti. Réessayez.';
+        return (data && data.error) || 'Recherche indisponible pour le moment.';
+    }
+
+    async function openDiscography(name, onPick) {
+        const query = String(name || '').trim();
+        if (query === '') return;
+
+        showPicker('Albums', '<p class="muted">Recherche de l\'artiste…</p>');
+        const response = await readJson(`/api/artists/search?name=${encodeURIComponent(query)}`);
+        if (!response.ok) {
+            showPickerRetry('Albums', discographyError(response.status, response.data), () => openDiscography(query, onPick));
+            return;
+        }
+
+        const data = response.data || {};
+        const artists = Array.isArray(data.artists) ? data.artists : [];
+        if (artists.length === 0) {
+            showPickerRetry('Albums', `Aucun artiste trouvé pour « ${query} ».`, () => openDiscography(query, onPick));
+            return;
+        }
+        if (data.best) {
+            await loadDiscography(String(data.best), query, onPick);
+            return;
+        }
+
+        showPicker('Quel artiste ?', `
+            <ul class="disc-list">
+                ${artists.map((artist, index) => `
+                    <li>
+                        <button type="button" class="disc-item" data-artist="${index}">
+                            <span class="disc-text">
+                                <strong>${esc(artist.name || 'Artiste')}</strong>
+                                <span>${esc([artist.type, artist.country, artist.disambiguation].filter(Boolean).join(' · ') || '—')}</span>
+                            </span>
+                        </button>
+                    </li>
+                `).join('')}
+            </ul>
+        `);
+
+        const body = pickerElement().querySelector('#picker-body');
+        body.querySelectorAll('[data-artist]').forEach((button) => button.addEventListener('click', () => {
+            const artist = artists[Number(button.dataset.artist)];
+            if (artist) loadDiscography(String(artist.id), String(artist.name || query), onPick);
+        }));
+    }
+
+    async function loadDiscography(artistId, name, onPick) {
+        showPicker('Albums', '<p class="muted">Chargement de la discographie…</p>');
+        const response = await readJson(
+            `/api/artists/${encodeURIComponent(artistId)}/albums?name=${encodeURIComponent(name)}`,
+        );
+        if (!response.ok) {
+            showPickerRetry('Albums', discographyError(response.status, response.data), () => loadDiscography(artistId, name, onPick));
+            return;
+        }
+
+        renderAlbums(response.data || {}, onPick);
+    }
+
+    function genreLine(album) {
+        const seen = new Set();
+        const values = [];
+        [...(album.genres || []), ...(album.styles || [])].forEach((value) => {
+            const key = normalize(value);
+            if (key === '' || seen.has(key)) return;
+            seen.add(key);
+            values.push(value);
+        });
+        return values.slice(0, 4).join(', ');
+    }
+
+    function renderAlbums(data, onPick) {
+        const albums = Array.isArray(data.albums) ? data.albums : [];
+        const artistName = (data.artist && data.artist.name) || '';
+        // Le filtre vinyle n'est proposé coché que si la détection est fiable.
+        const vinylDefault = albums.some((album) => album.vinyl) && data.vinyl_complete !== false;
+
+        const notes = [];
+        if (data.partial) notes.push('Liste peut-être incomplète (source momentanément limitée).');
+        if (data.vinyl_complete === false) notes.push('Détection des éditions vinyle incomplète : décochez le filtre pour tout voir.');
+
+        showPicker(artistName ? `Albums de ${artistName}` : 'Albums', `
+            <input type="search" id="disc-filter" placeholder="Filtrer par titre" autocomplete="off">
+            <label class="toggle">
+                <input type="checkbox" id="disc-vinyl" ${vinylDefault ? 'checked' : ''}>
+                Vinyles seulement
+            </label>
+            <p class="muted" id="disc-count"></p>
+            <ul class="disc-list" id="disc-list"></ul>
+            ${notes.length ? `<p class="muted disc-note">${esc(notes.join(' '))}</p>` : ''}
+        `);
+
+        const body = pickerElement().querySelector('#picker-body');
+        const filter = body.querySelector('#disc-filter');
+        const vinylOnly = body.querySelector('#disc-vinyl');
+        const list = body.querySelector('#disc-list');
+        const count = body.querySelector('#disc-count');
+        let shown = [];
+
+        const paint = () => {
+            const query = normalize(filter.value);
+            shown = albums.filter((album) => {
+                if (vinylOnly.checked && !album.vinyl) return false;
+                return query === '' || normalize(album.title).includes(query);
+            });
+
+            count.textContent = shown.length === albums.length
+                ? `${number.format(shown.length)} album${shown.length > 1 ? 's' : ''}`
+                : `${number.format(shown.length)} sur ${number.format(albums.length)} albums`;
+
+            if (shown.length === 0) {
+                list.innerHTML = '<li class="muted">Aucun album ne correspond.</li>';
+                return;
+            }
+
+            list.innerHTML = shown.map((album, index) => {
+                const meta = [album.year || null, album.type || null, album.vinyl ? 'vinyle' : null]
+                    .filter(Boolean)
+                    .join(' · ');
+                const genres = genreLine(album);
+                return `
+                    <li>
+                        <button type="button" class="disc-item" data-album="${index}">
+                            <span class="disc-cover">${album.cover ? `<img src="${esc(album.cover)}" alt="" loading="lazy">` : ''}</span>
+                            <span class="disc-text">
+                                <strong>${esc(album.title || 'Sans titre')}</strong>
+                                <span>${esc(meta || '—')}</span>
+                                ${genres ? `<span>${esc(genres)}</span>` : ''}
+                            </span>
+                        </button>
+                    </li>
+                `;
+            }).join('');
+
+            // Cover Art Archive ne répond pas toujours : on laisse le cadre vide.
+            list.querySelectorAll('img').forEach((image) => image.addEventListener('error', () => image.remove()));
+        };
+
+        filter.addEventListener('input', paint);
+        vinylOnly.addEventListener('change', paint);
+        list.addEventListener('click', (event) => {
+            const button = event.target.closest('[data-album]');
+            if (!button) return;
+            const album = shown[Number(button.dataset.album)];
+            if (!album) return;
+
+            closePicker();
+            onPick({
+                artist: artistName,
+                title: album.title || '',
+                year: album.year || null,
+                genres: album.genres || [],
+                styles: album.styles || [],
+                musicbrainz_id: album.id || '',
+            });
+        });
+
+        paint();
     }
 
     async function validateAlbum(album) {

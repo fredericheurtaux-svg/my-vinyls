@@ -72,6 +72,17 @@ return [
         'default_resolution' => 'p1024',
     ],
 
+    // Recherche de discographie : MusicBrainz est gratuit et ne demande aucune
+    // clé. Quota public : une requête par seconde, User-Agent identifiable
+    // obligatoire (ajoutez un contact réel, c'est la règle de MusicBrainz).
+    'musicbrainz' => [
+        'base_url' => 'https://musicbrainz.org/ws/2',
+        'user_agent' => 'MesVinyles/1.0 ( contact@example.org )',
+        'timeout_ms' => 15000,
+        'min_interval_ms' => 1100,
+        'cache_ttl' => 2592000,   // 30 jours
+    ],
+
     'storage' => [
         'keep_backups' => 30,
     ],

@@ -128,6 +128,25 @@ Le hash du mot de passe se génère en local :
 php bin/password.php "mon mot de passe de production"
 ```
 
+### MusicBrainz
+
+La recherche de discographie ne demande **aucune clé**. Un seul réglage doit
+être personnalisé dans `config/config.php`, car MusicBrainz exige un
+`User-Agent` identifiant l'application :
+
+```php
+'musicbrainz' => [
+    'base_url'      => 'https://musicbrainz.org/ws/2',
+    'user_agent'    => 'MesVinyles/1.0 (https://exemple.ch)',
+    'timeout_ms'    => 15000,
+    'min_interval_ms' => 1100,   // 1 requête/seconde, imposé par MusicBrainz
+    'cache_ttl'     => 2592000,  // 30 jours
+],
+```
+
+Un `User-Agent` générique ou absent peut être bloqué (403). Aucun quota n'est à
+surveiller côté facturation : le service est gratuit.
+
 ## 5. Dossiers inscriptibles
 
 L'application crée elle-même `var/data`, `var/data/imports`, `var/data/backups`,
@@ -188,6 +207,12 @@ Tous les liens, redirections et URL d'images en tiennent compte.
 7. Menu burger → *Valoriser la sélection* : disponible seulement après avoir
    sélectionné des albums ; le traitement demande confirmation et enregistre les
    fourchettes au fil de l'eau.
+8. Modifier un vinyle → bouton loupe à côté du champ **Album** : la discographie
+   de l'artiste doit s'afficher. Si elle reste sur « Chargement de la
+   discographie… » ou affiche une erreur, vérifier le `User-Agent` MusicBrainz
+   puis `var/data/discography-cache.json`. Le quota d'un appel par seconde rend
+   la première requête lente (5 à 10 s sur une discographie volumineuse) ; les
+   suivantes sont servies par le cache.
 
 En cas de page blanche : consulter `var/logs/app.log` et `var/logs/php.log` (les
 erreurs ne sont jamais affichées en production), puis passer `'debug' => true`
@@ -201,11 +226,18 @@ touche pas à `var/`). Ne jamais écraser `config/config.php` ni `var/`.
 Après une modification du CSS ou du JS, `View::asset()` ajoute automatiquement
 `?v=<date du fichier>` : aucun cache à purger.
 
-Aucune migration de données n'est nécessaire pour le propriétaire (`owner`) ni
-pour la valorisation (`market`) : les albums existants restent lisibles, les
-champs manquants sont simplement vides. Fichiers concernés par ces évolutions :
-`app/{Collection,Valuation,Api,Prompts}.php`, `app/Ai/{Estimator,DeepSeek,Mock,Factory}.php`,
+Aucune migration de données n'est nécessaire pour le propriétaire (`owner`), la
+valorisation (`market`) ni la discographie (`musicbrainz_id`) : les albums
+existants restent lisibles, les champs manquants sont simplement vides. Fichiers
+concernés par ces évolutions : `app/{Collection,Valuation,Api,Prompts}.php`,
+`app/Ai/{Estimator,DeepSeek,Mock,Factory}.php`, `app/{Discography,DiscographySource,MusicBrainz,DiscographyError,Cache}.php`,
 `index.php`, `app/Views/app.php`, `assets/{app.js,styles.css}`.
+
+Le cache de discographie (`var/data/discography-cache.json`) est un simple
+fichier jetable : le supprimer ne coûte qu'un nouvel appel MusicBrainz. Si le
+bloc `musicbrainz` manque dans `config/config.php`, la fonctionnalité de
+recherche d'albums est la seule à en souffrir ; le reste de l'application
+fonctionne.
 
 ## 10. Sauvegarde et restauration
 
@@ -230,3 +262,8 @@ cent vinyles représente une dizaine d'appels, de l'ordre de quelques millièmes
 dollar. Elle n'est jamais déclenchée automatiquement : seul le menu burger
 « Valoriser la sélection » la lance, avec confirmation et option pour ignorer les
 albums déjà valorisés.
+
+La **recherche de discographie** est gratuite (MusicBrainz) et ne consomme aucun
+token. Chaque discographie est mise en cache 30 jours, donc une collection de cent
+vinyles d'une cinquantaine d'artistes représente au plus quelques dizaines de
+requêtes, une seule fois.

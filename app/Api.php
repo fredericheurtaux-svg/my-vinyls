@@ -55,6 +55,31 @@ final class Api
         Response::json(Usage::summary());
     }
 
+    /**
+     * Recherche d'artistes pour la discographie. Aucune IA ici : seulement une
+     * base publique, sans clé, appelée depuis le serveur.
+     */
+    public static function searchArtists(): never
+    {
+        $name = Request::query('name', '');
+        $name = is_string($name) ? $name : '';
+        if (Text::clean($name, 120) === null) {
+            Response::error('Renseignez un nom d\'artiste.');
+        }
+
+        Response::json(Discography::search(MusicBrainz::create(), $name));
+    }
+
+    /** Discographie d'un artiste, réduite aux sorties éditées en vinyle. */
+    public static function artistAlbums(string $artistId): never
+    {
+        $name = Request::query('name', '');
+
+        Response::json(
+            Discography::catalog(MusicBrainz::create(), $artistId, is_string($name) ? $name : ''),
+        );
+    }
+
     public static function createAlbum(): never
     {
         $payload = Request::payload();

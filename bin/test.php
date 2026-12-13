@@ -13,8 +13,12 @@ require __DIR__ . '/../app/bootstrap.php';
 
 use Vinyle\Ai\DeepSeek;
 use Vinyle\Ai\ProviderError;
+use Vinyle\Cache;
 use Vinyle\Collection;
 use Vinyle\Config;
+use Vinyle\Discography;
+use Vinyle\DiscographySource;
+use Vinyle\MusicBrainz;
 use Vinyle\Pricing;
 use Vinyle\Presets;
 use Vinyle\Recognition;
@@ -308,6 +312,181 @@ check('dernière date de la catégorie', $crafted['categories']['recognition']['
 check('catégorie inconnue ignorée', $crafted['total']['requests'], 3);
 checkClose('catégorie inconnue · coût ignoré', $crafted['total']['cost_usd'], 0.85);
 check('journal vide · zéros', Usage::summarize([])['total']['cost_usd'], 0.0);
+
+// --- Discographie --------------------------------------------------------
+
+section('Discographie (MusicBrainz)');
+
+/**
+ * Source de discographie factice : aucun appel réseau, données choisies
+ * pour exercer chaque règle de filtrage de Vinyle\Discography.
+ */
+final class FakeDiscography implements DiscographySource
+{
+    public int $calls = 0;
+
+    /** @param list<array<string, mixed>> $artists */
+    public function __construct(
+        private array $artists,
+        private array $payload,
+    ) {
+    }
+
+    public function searchArtists(string $name): array
+    {
+        $this->calls++;
+
+        return $this->artists;
+    }
+
+    public function discography(string $artistId): array
+    {
+        $this->calls++;
+
+        return $this->payload;
+    }
+}
+
+$groups = [
+    [
+        'id' => 'g-ok',
+        'title' => 'OK Computer',
+        'primary-type' => 'Album',
+        'first-release-date' => '1997-05-21',
+        'genres' => [['name' => 'rock', 'count' => 5]],
+        'tags' => [['name' => 'Alternative Rock', 'count' => 3]],
+    ],
+    // Même titre, autre édition : doit fusionner sans écraser l'album.
+    [
+        'id' => 'g-ok-ep',
+        'title' => 'ok  computer',
+        'primary-type' => 'EP',
+        'first-release-date' => '1998-01-01',
+        'genres' => [['name' => 'Electronic', 'count' => 1]],
+        'tags' => [['name' => 'alternative rock', 'count' => 1]],
+    ],
+    [
+        'id' => 'g-amnesiac',
+        'title' => 'Amnesiac',
+        'primary-type' => 'Album',
+        'first-release-date' => '2001-06-05',
+        'genres' => [],
+        'tags' => [],
+    ],
+    [
+        'id' => 'g-kida',
+        'title' => 'Kid A',
+        'primary-type' => 'Album',
+        'first-release-date' => '2000-10-02',
+        'genres' => [],
+        'tags' => [],
+    ],
+    [
+        'id' => 'g-live',
+        'title' => 'I Might Be Wrong',
+        'primary-type' => 'EP',
+        'secondary-types' => ['Live'],
+        'first-release-date' => '2001-11-12',
+        'genres' => [],
+        'tags' => [],
+    ],
+    // Captation de concert : exclue.
+    [
+        'id' => 'g-bootleg',
+        'title' => "1994-05-23: The Astoria London Live",
+        'primary-type' => 'Album',
+        'first-release-date' => '1994-05-23',
+    ],
+    // Émission radiophonique : exclue.
+    [
+        'id' => 'g-broadcast',
+        'title' => 'Live at the BBC',
+        'primary-type' => 'Broadcast',
+        'first-release-date' => '1995-01-01',
+    ],
+    // Single sans type secondaire retenu : exclu.
+    [
+        'id' => 'g-single',
+        'title' => 'Creep',
+        'primary-type' => 'Single',
+        'first-release-date' => '1992-09-21',
+    ],
+];
+
+$source = new FakeDiscography([], [
+    'groups' => $groups,
+    'vinyl' => ['g-kida'],
+    'vinyl_complete' => true,
+    'partial' => true,
+]);
+$catalog = Discography::catalog($source, 'a74b1b7f-71a5-4011-9441-d0b5e4122711', 'Radiohead');
+
+$titles = array_column($catalog['albums'], 'title');
+check('discographie · albums retenus', $titles, ['OK Computer', 'Kid A', 'Amnesiac', 'I Might Be Wrong']);
+check('discographie · captation exclue', in_array("1994-05-23: The Astoria London Live", $titles, true), false);
+check('discographie · diffusion exclue', in_array('Live at the BBC', $titles, true), false);
+check('discographie · single exclu', in_array('Creep', $titles, true), false);
+check('discographie · année de l\'album d\'origine', $catalog['albums'][0]['year'], 1997);
+check('discographie · identifiant de l\'album d\'origine', $catalog['albums'][0]['id'], 'g-ok');
+check('discographie · type représentatif', $catalog['albums'][0]['type'], 'Album');
+check('discographie · genres fusionnés', $catalog['albums'][0]['genres'], ['rock', 'Electronic']);
+check('discographie · styles dédoublonnés', $catalog['albums'][0]['styles'], ['Alternative Rock']);
+check('discographie · rang interne retiré', array_key_exists('rank', $catalog['albums'][0]), false);
+check('discographie · pochette Cover Art Archive', $catalog['albums'][0]['cover'], 'https://coverartarchive.org/release-group/g-ok/front-250');
+check('discographie · drapeau vinyle', array_column($catalog['albums'], 'vinyl', 'title')['Kid A'], true);
+check('discographie · absence de vinyle', array_column($catalog['albums'], 'vinyl', 'title')['Amnesiac'], false);
+check('discographie · vinyle complet', $catalog['vinyl_complete'], true);
+check('discographie · réponse partielle', $catalog['partial'], true);
+check('discographie · artiste de repli', $catalog['artist']['name'], 'Radiohead');
+check('discographie · type secondaire conservé', $catalog['albums'][3]['secondary'], ['live']);
+
+// Homonymie : un candidat nettement devant les autres est retenu d'office.
+$crowded = new FakeDiscography([
+    ['id' => 'a1', 'name' => 'Nirvana', 'score' => 100],
+    ['id' => 'a2', 'name' => 'Nirvana', 'score' => 84],
+    ['id' => 'a3', 'name' => 'Nirvana Tribute', 'score' => 40],
+], []);
+$found = Discography::search($crowded, '  Nirvana  ');
+check('recherche · candidats sous le seuil écartés', count($found['artists']), 2);
+check('recherche · meilleur candidat automatique', $found['best'], 'a1');
+check('recherche · requête nettoyée', $found['query'], 'Nirvana');
+
+$ambiguous = new FakeDiscography([
+    ['id' => 'b1', 'name' => 'Nirvana', 'score' => 100],
+    ['id' => 'b2', 'name' => 'Nirvana', 'score' => 96],
+], []);
+check('recherche · homonymie laissée au choix', Discography::search($ambiguous, 'Nirvana')['best'], null);
+
+$single = new FakeDiscography([['id' => 'c1', 'name' => 'Katerine', 'score' => 78]], []);
+check('recherche · candidat unique retenu', Discography::search($single, 'Katerine')['best'], 'c1');
+check('recherche · nom vide', Discography::search($crowded, '   '), ['query' => '', 'artists' => [], 'best' => null]);
+
+check('fusion · accents et casse', Discography::union(['Électro', 'Rock'], ['electro', 'rock', 'Jazz']), ['Électro', 'Rock', 'Jazz']);
+check('fusion · valeurs vides ignorées', Discography::union([], ['', '   ']), []);
+
+// Identifiant MusicBrainz : rejeté avant tout appel réseau.
+$validated = new FakeDiscography([], []);
+$rejected = '';
+try {
+    MusicBrainz::create(new Cache(sys_get_temp_dir() . '/vinyle-never-written.json'))->discography('pas-un-uuid');
+} catch (RuntimeException $error) {
+    $rejected = $error->getMessage();
+}
+check('musicbrainz · identifiant invalide rejeté', $rejected, 'Identifiant MusicBrainz invalide.');
+
+// Cache : lecture, absence, expiration.
+$cacheFile = sys_get_temp_dir() . '/vinyle-cache-test-' . bin2hex(random_bytes(3)) . '.json';
+$cache = new Cache($cacheFile, 60);
+$cache->put('artists:radiohead', ['artists' => [['id' => 'x']]]);
+check('cache · valeur relue', $cache->get('artists:radiohead')['artists'][0]['id'], 'x');
+check('cache · clé absente', $cache->get('inconnue'), null);
+file_put_contents($cacheFile, json_encode([
+    'version' => 1,
+    'entries' => ['vieille' => ['at' => time() - 3600, 'value' => ['groups' => []]]],
+]));
+check('cache · entrée expirée', (new Cache($cacheFile, 60))->get('vieille'), null);
+check('cache · entrée encore valide', (new Cache($cacheFile, 7200))->get('vieille'), ['groups' => []]);
+@unlink($cacheFile);
 
 // --- Bilan ----------------------------------------------------------------
 
