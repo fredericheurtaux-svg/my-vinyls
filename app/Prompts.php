@@ -26,4 +26,32 @@ final class Prompts
         Réponds exactement en JSON :
         {"artist": string|null, "album": string|null, "year": number|null, "is_cover": boolean, "confidence": number, "notes": string}
         TXT;
+
+    public const VALUATION_SYSTEM = "Tu estimes la valeur de revente de vinyles d'occasion. Tu réponds uniquement par un objet JSON valide, sans commentaire ni texte autour.";
+
+    public const VALUATION_USER = <<<'TXT'
+        Estime la valeur de revente en euros d'un vinyle d'occasion en bon état, édition courante.
+        - Ignore les éditions rares ou de collection.
+        - Si tu ne connais pas assez l'album, mets "low" et "high" à null : n'invente pas de prix.
+        - "low" <= "high", nombres ronds, en euros.
+
+        Albums à estimer, une ligne par album au format identifiant|artiste|album :
+        %s
+
+        Réponds exactement en JSON :
+        {"estimates": [{"id": string, "low": number|null, "high": number|null}]}
+        TXT;
+
+    /**
+     * @param list<array{id: string, artist: string, album: string}> $items
+     */
+    public static function valuationUser(array $items): string
+    {
+        $lines = [];
+        foreach ($items as $item) {
+            $lines[] = sprintf('%s|%s|%s', $item['id'], $item['artist'], $item['album']);
+        }
+
+        return sprintf(self::VALUATION_USER, implode("\n", $lines));
+    }
 }

@@ -185,6 +185,9 @@ Tous les liens, redirections et URL d'images en tiennent compte.
    connecté (avec la session, il renvoie le CSV).
 5. Les six URL privées de la section 3 répondent 403 ou 404.
 6. Recharger la page : la collection est toujours là (écriture JSON effective).
+7. Menu burger → *Valoriser la sélection* : disponible seulement après avoir
+   sélectionné des albums ; le traitement demande confirmation et enregistre les
+   fourchettes au fil de l'eau.
 
 En cas de page blanche : consulter `var/logs/app.log` et `var/logs/php.log` (les
 erreurs ne sont jamais affichées en production), puis passer `'debug' => true`
@@ -197,6 +200,12 @@ touche pas à `var/`). Ne jamais écraser `config/config.php` ni `var/`.
 
 Après une modification du CSS ou du JS, `View::asset()` ajoute automatiquement
 `?v=<date du fichier>` : aucun cache à purger.
+
+Aucune migration de données n'est nécessaire pour le propriétaire (`owner`) ni
+pour la valorisation (`market`) : les albums existants restent lisibles, les
+champs manquants sont simplement vides. Fichiers concernés par ces évolutions :
+`app/{Collection,Valuation,Api,Prompts}.php`, `app/Ai/{Estimator,DeepSeek,Mock,Factory}.php`,
+`index.php`, `app/Views/app.php`, `assets/{app.js,styles.css}`.
 
 ## 10. Sauvegarde et restauration
 
@@ -214,3 +223,10 @@ Une pochette identifiée coûte **0,00007 à 0,00017 USD** selon l'heure
 tokens). Une collection de cent vinyles représente donc moins de 0,02 USD, hors
 reconnaissances ratées. Les photos déjà identifiées ne sont jamais renvoyées au
 modèle.
+
+La **valorisation** ne renvoie aucune image : seuls l'artiste, le titre et
+l'année sont transmis, par lots de 12 albums dans un même appel. Une sélection de
+cent vinyles représente une dizaine d'appels, de l'ordre de quelques millièmes de
+dollar. Elle n'est jamais déclenchée automatiquement : seul le menu burger
+« Valoriser la sélection » la lance, avec confirmation et option pour ignorer les
+albums déjà valorisés.

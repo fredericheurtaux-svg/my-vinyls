@@ -26,6 +26,7 @@ final class Api
             'provider' => $provider->name(),
             'model' => $provider->model(),
             'available' => $provider->available(),
+            'valuation' => ['model' => Ai\Factory::estimator()->model()],
             'pricing' => Pricing::snapshot(),
             'limits' => [
                 'max_bytes' => (int) Config::get('upload.max_bytes'),
@@ -43,6 +44,15 @@ final class Api
         $data['counters'] = self::counters();
 
         Response::json($data);
+    }
+
+    /**
+     * Consommation cumulée de l'IA, séparée par catégorie : une reconnaissance
+     * envoie une image par appel, une valorisation se contente de texte.
+     */
+    public static function usage(): never
+    {
+        Response::json(Usage::summary());
     }
 
     public static function createAlbum(): never
@@ -65,7 +75,121 @@ final class Api
         Response::json(['album' => $album]);
     }
 
+    /** Affecte un même propriétaire à plusieurs albums en une seule écriture. */
+    public static function assignOwner(): never
+    {
+        $payload = Request::payload();
+        $ids = array_values(array_filter(
+            array_map(static fn ($id): string => (string) $id, (array) ($payload['ids'] ?? [])),
+            static fn (string $id): bool => $id !== '',
+        ));
+
+        if ($ids === []) {
+            Response::error('Aucun vinyle sélectionné.');
+        }
+
+        $owner = array_key_exists('owner', $payload) ? Text::clean($payload['owner'], 60) : null;
+        $updated = Collection::updateMany($ids, ['owner' => $owner]);
+
+        Response::json(['albums' => $updated, 'counters' => self::counters()]);
+    }
+
+    /**
+     * Valorisation volontaire : bornes basses et hautes seules, la moyenne est
+     * calculée côté application.
+     *
+     * Deux portées distinctes :
+     * - `selection` (défaut) : uniquement les identifiants fournis, en sautant
+     *   par défaut les vinyles déjà valorisés ;
+     * - `collection` : toute la collection, quels que soient les filtres et la
+     *   sélection en cours, y compris les vinyles déjà valorisés. Les nouvelles
+     *   bornes remplacent les anciennes ; un vinyle dont l'estimation échoue
+     *   conserve la sienne.
+     */
+    public static function valueAlbums(): never
+    {
+        $payload = Request::payload();
+        $collectionScope = (string) ($payload['scope'] ?? 'selection') === 'collection';
+        $ids = array_values(array_filter(
+            array_map(static fn ($id): string => (string) $id, (array) ($payload['ids'] ?? [])),
+            static fn (string $id): bool => $id !== '',
+        ));
+
+        if (!$collectionScope && $ids === []) {
+            Response::error('Aucun vinyle sélectionné.');
+        }
+
+        $skipValued = !$collectionScope && (bool) ($payload['skip_valued'] ?? true);
+        $requested = [];
+        $ignored = [];
+        $wanted = $collectionScope ? null : array_fill_keys($ids, true);
+
+        foreach (Collection::albums() as $album) {
+            $id = (string) ($album['id'] ?? '');
+            if ($wanted !== null && !isset($wanted[$id])) {
+                continue;
+            }
+            $artist = Text::clean($album['artist'] ?? null);
+            $title = Text::clean($album['album'] ?? null);
+            if ($artist === null || $title === null) {
+                $ignored[] = $id;
+                continue;
+            }
+            if ($skipValued && ($album['market']['value_eur'] ?? null) !== null) {
+                $ignored[] = $id;
+                continue;
+            }
+            $requested[] = ['id' => $id, 'artist' => $artist, 'album' => $title];
+        }
+
+        $scope = $collectionScope ? 'collection' : 'selection';
+
+        // Une revalorisation porte sur toute la collection : le client la découpe
+        // en tranches pour rester sous les limites d'exécution de PHP.
+        $offset = max(0, (int) ($payload['offset'] ?? 0));
+        $limit = max(0, (int) ($payload['limit'] ?? 0));
+        if ($collectionScope) {
+            $limit = min(60, $limit);
+        }
+        [$requested, $remaining] = Valuation::page($requested, $collectionScope ? $offset : 0, $collectionScope ? $limit : 0);
+
+        if ($requested === []) {
+            Response::json([
+                'albums' => [],
+                'metrics' => null,
+                'requested' => 0,
+                'ignored' => $ignored,
+                'scope' => $scope,
+                'remaining' => $remaining,
+                'counters' => self::counters(),
+            ]);
+        }
+
+        $valuation = Valuation::estimate($requested);
+
+        // Sauvegarde immédiate : un import interrompu ne perd rien.
+        $albums = $valuation['patches'] === [] ? [] : Collection::updateEach($valuation['patches']);
+
+        $byId = array_fill_keys($valuation['priced'], true);
+        foreach ($requested as $item) {
+            if (!isset($byId[$item['id']])) {
+                $ignored[] = $item['id'];
+            }
+        }
+
+        Response::json([
+            'albums' => $albums,
+            'metrics' => $valuation['metrics'],
+            'requested' => count($requested),
+            'ignored' => $ignored,
+            'scope' => $scope,
+            'remaining' => $remaining,
+            'counters' => self::counters(),
+        ]);
+    }
+
     public static function deleteAlbum(string $id): never
+
     {
         $removed = Collection::remove($id);
         if ($removed === null) {
@@ -135,11 +259,13 @@ final class Api
     public static function exportCsv(): never
     {
         $rows = [[
-            'artiste', 'album', 'annee', 'genres', 'styles', 'categorie',
+            'artiste', 'album', 'annee', 'genres', 'styles', 'categorie', 'proprietaire',
+            'valeur_basse_eur', 'valeur_haute_eur', 'valeur_moyenne_eur', 'valorise_le', 'source_valeur',
             'statut', 'date_ajout', 'commentaire', 'pochette', 'musicbrainz_id',
         ]];
 
         foreach (Collection::albums() as $album) {
+            $market = is_array($album['market'] ?? null) ? $album['market'] : [];
             $rows[] = [
                 (string) ($album['artist'] ?? ''),
                 (string) ($album['album'] ?? ''),
@@ -147,6 +273,12 @@ final class Api
                 implode(', ', (array) ($album['genres'] ?? [])),
                 implode(', ', (array) ($album['styles'] ?? [])),
                 (string) ($album['category'] ?? ''),
+                (string) ($album['owner'] ?? ''),
+                self::number($market['low_eur'] ?? null),
+                self::number($market['high_eur'] ?? null),
+                self::number($market['value_eur'] ?? null),
+                (string) ($market['checked_at'] ?? ''),
+                (string) ($market['source'] ?? ''),
                 (string) ($album['status'] ?? ''),
                 (string) ($album['added_at'] ?? ''),
                 (string) ($album['comment'] ?? ''),
@@ -215,8 +347,14 @@ final class Api
         exit;
     }
 
+    private static function number(mixed $value): string
+    {
+        return is_numeric($value) ? (string) round((float) $value, 2) : '';
+    }
+
     /** @return array<string, int> */
     private static function counters(): array
+
     {
         $albums = Collection::albums();
         $pending = 0;

@@ -9,7 +9,7 @@ namespace Vinyle\Ai;
  * sans réseau et sans dépense. Résultat plausible, usage simulé cohérent avec la
  * résolution demandée.
  */
-final class Mock implements Provider
+final class Mock implements Provider, Estimator
 {
     private const SAMPLE = [
         ['artist' => 'Daft Punk', 'album' => 'Discovery', 'year' => 2001],
@@ -60,5 +60,39 @@ final class Mock implements Provider
                 'cacheHitTokens' => 0,
             ],
         ];
+    }
+
+    /**
+     * Estimation simulée : fourchette déterministe par identifiant, coût réaliste.
+     *
+     * @param array{system: string, user: string} $input
+     * @return array{json: array<string, mixed>, usage: array{promptTokens: int, completionTokens: int, cacheHitTokens: int}}
+     */
+    public function estimateValues(array $input): array
+    {
+        usleep(random_int(200_000, 450_000));
+
+        $estimates = [];
+        foreach (self::ids($input['user']) as $index => $id) {
+            $low = 8 + ($index * 3) % 17;
+            $estimates[] = ['id' => $id, 'low' => $low, 'high' => $low + 7];
+        }
+
+        return [
+            'json' => ['estimates' => $estimates],
+            'usage' => [
+                'promptTokens' => max(40, (int) round(strlen($input['user']) / 4)) + 50,
+                'completionTokens' => 14 * count($estimates) + 8,
+                'cacheHitTokens' => 0,
+            ],
+        ];
+    }
+
+    /** @return list<string> */
+    private static function ids(string $text): array
+    {
+        preg_match_all('/^([^|\s]+)\|/m', $text, $matches);
+
+        return array_values($matches[1]);
     }
 }

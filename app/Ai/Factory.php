@@ -22,4 +22,20 @@ final class Factory
             ),
         };
     }
+
+    /**
+     * Fabrique dédiée à l'estimation de valeur (capacité textuelle).
+     */
+    public static function estimator(?string $name = null): Estimator
+    {
+        $provider = self::create($name);
+
+        if (!$provider instanceof Estimator) {
+            throw new RuntimeException(
+                sprintf('Le fournisseur « %s » ne sait pas estimer de valeur.', $provider->name()),
+            );
+        }
+
+        return $provider;
+    }
 }

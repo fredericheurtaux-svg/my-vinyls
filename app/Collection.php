@@ -93,9 +93,82 @@ final class Collection
         return $updated;
     }
 
+    /**
+     * Applique le même correctif à plusieurs albums en une seule écriture.
+     *
+     * @param list<string> $ids
+     * @param array<string, mixed> $patch
+     * @return list<array<string, mixed>> albums effectivement modifiés
+     */
+    public static function updateMany(array $ids, array $patch): array
+    {
+        $targets = array_fill_keys(array_map('strval', $ids), true);
+        $updated = [];
+
+        if ($targets === []) {
+            return [];
+        }
+
+        Store::collection()->mutate(static function (array $data) use ($targets, $patch, &$updated): array {
+            foreach ((array) ($data['albums'] ?? []) as $index => $album) {
+                if (!is_array($album) || !isset($targets[(string) ($album['id'] ?? '')])) {
+                    continue;
+                }
+                $next = self::applyPatch($album, $patch);
+                $data['albums'][$index] = $next;
+                $updated[] = $next;
+            }
+            if ($updated !== []) {
+                $data['updated_at'] = Text::nowIso();
+            }
+
+            return $data;
+        });
+
+        return $updated;
+    }
+
+    /**
+     * Applique un correctif distinct par album en une seule écriture.
+     *
+     * @param array<string, array<string, mixed>> $patches identifiant => correctif
+     * @return list<array<string, mixed>> albums effectivement modifiés
+     */
+    public static function updateEach(array $patches): array
+    {
+        $updated = [];
+
+        if ($patches === []) {
+            return [];
+        }
+
+        Store::collection()->mutate(static function (array $data) use ($patches, &$updated): array {
+            foreach ((array) ($data['albums'] ?? []) as $index => $album) {
+                if (!is_array($album)) {
+                    continue;
+                }
+                $id = (string) ($album['id'] ?? '');
+                if ($id === '' || !isset($patches[$id])) {
+                    continue;
+                }
+                $next = self::applyPatch($album, $patches[$id]);
+                $data['albums'][$index] = $next;
+                $updated[] = $next;
+            }
+            if ($updated !== []) {
+                $data['updated_at'] = Text::nowIso();
+            }
+
+            return $data;
+        });
+
+        return $updated;
+    }
+
     /** @return array<string, mixed>|null album supprimé */
     public static function remove(string $id): ?array
     {
+
         $removed = null;
 
         Store::collection()->mutate(static function (array $data) use ($id, &$removed): array {
@@ -150,16 +223,12 @@ final class Collection
                 ? $input['status']
                 : self::PENDING,
             'category' => Text::clean($input['category'] ?? null, 60),
+            'owner' => Text::clean($input['owner'] ?? null, 60),
             'comment' => Text::clean($input['comment'] ?? null, 1000),
             'search' => Text::normalize((string) $artist) . ' ' . Text::normalize((string) $title),
             'fingerprint' => Text::fingerprint($artist, $title),
-            // Structure extensible pour la valorisation financière future.
-            'market' => [
-                'value_eur' => is_numeric($input['market']['value_eur'] ?? null)
-                    ? round((float) $input['market']['value_eur'], 2)
-                    : null,
-                'checked_at' => is_string($input['market']['checked_at'] ?? null) ? $input['market']['checked_at'] : null,
-            ],
+            // Valorisation indicative : la moyenne est toujours recalculée ici.
+            'market' => self::cleanMarket($input['market'] ?? null),
             'analysis' => self::cleanAnalysis($input['analysis'] ?? null),
         ];
     }
@@ -171,9 +240,13 @@ final class Collection
      */
     private static function applyPatch(array $album, array $patch): array
     {
-        foreach (['artist', 'album', 'category', 'comment', 'musicbrainz_id', 'discogs_id'] as $key) {
+        foreach (['artist', 'album', 'category', 'owner', 'comment', 'musicbrainz_id', 'discogs_id'] as $key) {
             if (array_key_exists($key, $patch)) {
-                $limit = in_array($key, ['comment'], true) ? 1000 : (in_array($key, ['category'], true) ? 60 : 200);
+                $limit = match ($key) {
+                    'comment' => 1000,
+                    'category', 'owner' => 60,
+                    default => 200,
+                };
                 $album[$key] = Text::clean($patch[$key], $limit);
             }
         }
@@ -193,12 +266,56 @@ final class Collection
         if (array_key_exists('analysis', $patch)) {
             $album['analysis'] = self::cleanAnalysis($patch['analysis']);
         }
+        if (array_key_exists('market', $patch)) {
+            $album['market'] = self::cleanMarket($patch['market']);
+        }
 
         $album['search'] = Text::normalize((string) ($album['artist'] ?? '')) . ' ' . Text::normalize((string) ($album['album'] ?? ''));
         $album['fingerprint'] = Text::fingerprint($album['artist'] ?? null, $album['album'] ?? null);
         $album['updated_at'] = Text::nowIso();
 
         return $album;
+    }
+
+    /**
+     * Valorisation indicative : basse, haute, moyenne recalculée côté serveur.
+     *
+     * @return array{low_eur: ?float, high_eur: ?float, value_eur: ?float, currency: string, checked_at: ?string, source: ?string}
+     */
+    private static function cleanMarket(mixed $market): array
+    {
+        $data = is_array($market) ? $market : [];
+
+        $low = self::money($data['low_eur'] ?? null);
+        $high = self::money($data['high_eur'] ?? null);
+
+        if ($low !== null && $high !== null && $low > $high) {
+            [$low, $high] = [$high, $low];
+        }
+
+        // La moyenne n'est jamais acceptée telle quelle : elle est recalculée.
+        $average = $low !== null && $high !== null
+            ? round(($low + $high) / 2, 2)
+            : self::money($data['value_eur'] ?? null);
+
+        return [
+            'low_eur' => $low,
+            'high_eur' => $high,
+            'value_eur' => $average,
+            'currency' => 'EUR',
+            'checked_at' => Text::clean($data['checked_at'] ?? null, 32),
+            'source' => Text::clean($data['source'] ?? null, 80),
+        ];
+    }
+
+    private static function money(mixed $value): ?float
+    {
+        if (!is_numeric($value)) {
+            return null;
+        }
+        $amount = round((float) $value, 2);
+
+        return $amount > 0.0 && $amount <= 100_000.0 ? $amount : null;
     }
 
     /** @return list<string> */

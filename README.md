@@ -4,12 +4,22 @@ Application web personnelle de gestion d'une collection de vinyles.
 **PHP 8 natif, stockage JSON, aucune base de données, aucun framework, aucun
 processus serveur permanent.** Interface mobile-first.
 
-Deux étapes livrées :
+Deux étapes livrées, puis trois évolutions :
 
 1. **Reconnaissance** — sélection de photos de pochettes, compression, envoi à
    l'API de vision, correction manuelle, mesure du temps et du coût.
 2. **Inventaire** — collection consultable et modifiable, import reprenable,
    détection de doublons, export CSV, sauvegarde ZIP.
+3. **Propriétaire** — champ libre optionnel, affectation groupée, filtre,
+   légende sous chaque pochette, colonne CSV.
+4. **Taille des pochettes** — curseur 80–300 px mémorisé dans le navigateur,
+   nombre de colonnes recalculé par la grille CSS.
+5. **Valorisation** — estimation d'occasion par l'IA, déclenchée à la main sur
+   une sélection ou sur toute la collection, fourchette basse/haute et moyenne
+   calculée par l'application ; valorisation globale de l'écran principal
+   calculée localement à partir des filtres actifs.
+6. **Consommation** — journal séparant reconnaissance et valorisation
+   (requêtes, tokens, coût), avec total général dans le diagnostic.
 
 ## Démarrage local (Mac)
 
@@ -56,11 +66,13 @@ flowchart LR
   FC --> API["app/Api.php"]
   API --> COL["app/Collection.php"]
   API --> IMP["app/Import.php"]
+  API --> VAL["app/Valuation.php"]
   COL --> ST["app/Store.php<br/>verrou + écriture atomique"]
   IMP --> REC["app/Recognition.php"]
   REC --> IMG["app/Images.php (GD)"]
   REC --> AI["app/Ai/"]
-  AI -->|HTTPS cURL| DS["DeepSeek Vision"]
+  VAL --> AI
+  AI -->|HTTPS cURL| DS["DeepSeek<br/>vision + estimation"]
   ST --> J[("var/data/collection.json")]
   IMG --> M[("var/media/")]
 ```
@@ -88,8 +100,10 @@ Règles tenues :
 | `app/Store.php` | verrou lecture-modification-écriture, remplacement atomique, sauvegarde |
 | `app/Import.php` | import reprenable, une photo par requête |
 | `app/Recognition.php` | compression → fournisseur → normalisation → mesures |
+| `app/Valuation.php` | valorisation par lots, normalisation des fourchettes |
+| `app/Usage.php` | journal de consommation par catégorie, agrégation et total |
 | `app/Images.php` | GD : orientation, compression, miniature |
-| `app/Ai/{Provider,DeepSeek,Mock,Factory}.php` | couche fournisseur interchangeable |
+| `app/Ai/{Provider,Estimator,DeepSeek,Mock,Factory}.php` | couche fournisseur interchangeable (vision + estimation) |
 | `app/{Pricing,Presets,Prompts,Text,Http,Log}.php` | tarifs, résolutions, prompts, normalisation, cURL |
 | `app/{Auth,Csrf,Request,Response,Router,Media,View}.php` | infrastructure HTTP |
 | `app/Views/*.php` | gabarits (coquille SPA, connexion, 404) |
@@ -119,6 +133,44 @@ sortie, soit **0,00007 à 0,00017 USD par pochette** selon l'heure. Une photo de
 
 Paliers de résolution disponibles : `p512`, `p768`, `p1024` (défaut), `p1400`.
 
+## Le modèle de valorisation
+
+L'estimation réutilise le même fournisseur (`app/Ai/Estimator.php`), en **texte
+seul** : aucune pochette n'est renvoyée, seulement artiste, titre et année.
+Les vinyles sont regroupés par lots de 12 dans un seul appel, avec un identifiant
+court par album (`a1`, `a2`…) ; la réponse JSON donne une fourchette
+`low_eur`/`high_eur` et la **moyenne est toujours recalculée par le serveur**.
+Un album sans réponse exploitable reste non valorisé plutôt que valorisé à 0 €.
+
+Deux actions distinctes, toutes deux manuelles et jamais déclenchées par un
+changement de filtre :
+
+- **Valoriser la sélection** (menu burger, mode sélection) — traite les albums
+  cochés, avec l'option « ignorer les vinyles déjà valorisés » et laissée
+  inactive tant qu'aucun album n'est sélectionné.
+- **Revaloriser la collection** (menu burger, toujours disponible) — traite
+  **toute** la collection, quels que soient les filtres et la sélection actifs,
+  vinyles déjà valorisés compris : les anciennes estimations sont remplacées et
+  la date de valorisation actualisée. Le client boucle par tranches de 40 albums
+  (`offset` + `limit`) pour rester sous le temps d'exécution de PHP ; une
+  estimation en échec conserve l'ancienne valeur.
+
+La valorisation affichée sur l'écran principal est purement locale : elle porte
+sur **tous les albums correspondant aux filtres actifs**, jamais sur la sélection
+ni sur la zone visible, et ne déclenche aucun appel facturé.
+
+## Suivi de la consommation
+
+`app/Usage.php` journalise une ligne par appel facturé dans
+`var/data/usage.json`, répartie en deux catégories — **reconnaissance** (import)
+et **valorisation** — puis agrège à la lecture : requêtes, tokens entrants,
+tokens sortants, tokens en cache, coût du dernier appel, coût cumulé et date.
+Le diagnostic affiche les deux catégories plus un total général.
+
+Le journal est plafonné à 500 entrées (les plus anciennes sont écartées) : les
+cumuls restent exacts tant que la limite n'est pas atteinte. Vider le fichier
+remet les compteurs à zéro.
+
 ## Données
 
 `var/data/collection.json` — un objet par album :
@@ -137,15 +189,27 @@ Paliers de résolution disponibles : `p512`, `p768`, `p1024` (défaut), `p1400`.
   "added_at": "2026-01-01T10:00:00+01:00",
   "updated_at": "2026-01-01T10:00:00+01:00",
   "status": "pending",
+  "owner": null,
   "category": null,
   "comment": null,
-  "market": {"value_eur": null, "checked_at": null},
+  "market": {
+    "low_eur": null,
+    "high_eur": null,
+    "value_eur": null,
+    "currency": "EUR",
+    "checked_at": null,
+    "source": null
+  },
   "analysis": {"provider": "deepseek", "model": "deepseek-flash", "resolution": "p1024"}
 }
 ```
 
-`market` et `analysis` sont prévus mais inutilisés : ils accueilleront la
-valorisation et les métadonnées de reconnaissance sans migration.
+`owner` est une simple chaîne libre (≤ 60 caractères) : les albums déjà
+enregistrés restent valides sans migration, et la liste déroulante de l'interface
+est déduite de la collection elle-même. `value_eur` est la moyenne
+`(low_eur + high_eur) / 2`, écrite par le serveur ; `source` vaut `ia` pour une
+estimation, `manuel` après correction. `analysis` conserve les métadonnées de
+reconnaissance.
 
 Garanties d'écriture : verrou exclusif couvrant toute la séquence
 lecture-modification-écriture, remplacement atomique du fichier, sauvegarde
@@ -168,10 +232,29 @@ restauration du dernier état valide si le JSON est corrompu.
 ## Interface
 
 Page d'accueil = la collection : recherche instantanée, tri (artiste, titre,
-date d'ajout, à valider), bascule liste / mosaïque, action « Ajouter des
-vinyles ». Chaque album se résume à sa pochette, son artiste et son titre. La
-fiche détaillée ouvre les informations secondaires puis, replié, le bloc
-**Diagnostic** (fournisseur, résolution, latence, tokens, coût).
+date d'ajout, valeur, à valider), bascule liste / mosaïque, curseur de taille des
+pochettes (80–300 px, mémorisé dans le navigateur), filtre par propriétaire et
+filtre « non valorisés », action « Ajouter des vinyles ». Chaque album se résume à
+sa pochette, son artiste et son titre, avec le propriétaire puis la valeur
+moyenne en légendes discrètes. La fiche détaillée ouvre les informations
+secondaires puis, replié, le bloc **Diagnostic** (fournisseur, résolution,
+latence, tokens, coût).
+
+Menu burger : sélectionner / quitter la sélection, **valoriser la sélection**
+(nombre d'albums, confirmation, option « ignorer les vinyles déjà valorisés »,
+progression, sauvegarde au fil de l'eau), affecter un propriétaire,
+**revaloriser la collection** (tous les albums, filtres et sélection ignorés),
+réglages et diagnostic, export CSV, sauvegarde, déconnexion. En mode sélection,
+une barre basse affiche le nombre d'albums, la valeur cumulée et le nombre de
+valorisés (« 1/2 valorisés » : une valorisation partielle n'est jamais présentée
+comme complète).
+
+Sous la barre d'outils, une ligne de synthèse suit les filtres actifs :
+« 4 vinyles · 3 valorisés · 46,50 € · valorisation partielle ». Les albums non
+valorisés ne comptent jamais pour 0 € et la mention « valorisation partielle »
+apparaît dès qu'un album filtré manque d'estimation. Si aucun album filtré n'est
+valorisé, la ligne reste visible sous la forme « 4 vinyles · aucun valorisé »
+afin de conserver le compte courant des filtres.
 
 Recherche : insensible aux accents et à la casse, sans appel serveur —
 `Intl.Collator` côté navigateur, chaîne `search` précalculée côté PHP.
@@ -187,9 +270,12 @@ Recherche : insensible aux accents et à la casse, sans appel serveur —
 | `POST` | `/api/imports/{id}/next` | identifie la photo suivante |
 | `GET` | `/api/imports/{id}` | état de l'import |
 | `POST` | `/api/imports/{id}/close` | termine l'import |
-| `PATCH` | `/api/albums/{id}` | correction / validation |
+| `PATCH` | `/api/albums/{id}` | correction / validation / valeurs de marché |
+| `POST` | `/api/albums/owner` | affecte un propriétaire à plusieurs albums |
+| `POST` | `/api/valuation` | valorisation par lots (`ids`, `skip_valued`) ou collection entière (`scope: "collection"`, `offset`, `limit`) |
+| `GET` | `/api/usage` | consommation par catégorie + total général |
 | `DELETE` | `/api/albums/{id}` | suppression (album + fichiers) |
-| `GET` | `/api/export.csv` | inventaire CSV (BOM, `;`) |
+| `GET` | `/api/export.csv` | inventaire CSV (BOM, `;`, 17 colonnes) |
 | `GET` | `/api/backup` | sauvegarde ZIP (collection + photos) |
 | `GET` | `/media/{originals\|covers\|thumbs}/{nom}` | images, servies par PHP |
 
@@ -216,6 +302,8 @@ proxy qui empêche tout accès direct aux fichiers stockés.
 - une centaine de vinyles visés : la collection entière est chargée en mémoire,
   au-delà de quelques milliers d'albums il faudrait paginer ;
 - l'état de verrouillage de connexion est global (usage personnel) ;
-- pas encore d'enrichissement MusicBrainz / Discogs, ni d'estimation de prix, ni
-  de classification de rangement : les champs existent dans le JSON mais ne sont
-  pas alimentés.
+- pas encore d'enrichissement MusicBrainz / Discogs, ni de classification de
+  rangement : les champs existent dans le JSON mais ne sont pas alimentés ;
+- la valorisation ne s'appuie que sur l'artiste, le titre et l'année : le
+  pressage et l'état du disque ne sont pas connus, la fourchette reste
+  indicative et ne distingue pas les éditions rares.

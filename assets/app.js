@@ -12,8 +12,14 @@
         meta: null,
         query: '',
         sort: localStorage.getItem('vinyle.sort') || 'artist',
+        valueDir: localStorage.getItem('vinyle.valueDir') === 'asc' ? 1 : -1,
         view: localStorage.getItem('vinyle.view') || 'grid',
         pendingOnly: false,
+        owner: '',
+        unvaluedOnly: false,
+        coverSize: Number(localStorage.getItem('vinyle.coverSize')) || 150,
+        selecting: false,
+        selected: new Set(),
         importId: null,
         busy: false,
     };
@@ -54,6 +60,32 @@
     function formatDate(value) {
         const date = value ? new Date(value) : null;
         return date && !Number.isNaN(date.getTime()) ? dateFormat.format(date) : '—';
+    }
+
+    const euro = new Intl.NumberFormat('fr-FR', {
+        style: 'currency', currency: 'EUR', maximumFractionDigits: 2,
+    });
+
+    function valueOf(album) {
+        const value = Number(album && album.market ? album.market.value_eur : NaN);
+        return Number.isFinite(value) && value > 0 ? value : null;
+    }
+
+    function euroText(value) {
+        return euro.format(value);
+    }
+
+    function owners() {
+        const names = new Map();
+        state.albums.forEach((album) => {
+            const name = String(album.owner || '').trim();
+            if (name) names.set(normalize(name), name);
+        });
+        return [...names.values()].sort((a, b) => collator.compare(a, b));
+    }
+
+    function findAlbum(id) {
+        return state.albums.find((item) => item.id === id) || null;
     }
 
     async function request(path, options = {}) {
@@ -99,12 +131,28 @@
         if (state.pendingOnly) {
             albums = albums.filter((album) => album.status !== 'validated');
         }
+        if (state.owner) {
+            const needle = normalize(state.owner);
+            albums = albums.filter((album) => normalize(album.owner || '') === needle);
+        }
+        if (state.unvaluedOnly) {
+            albums = albums.filter((album) => valueOf(album) === null);
+        }
 
         const sorted = [...albums];
         if (state.sort === 'title') {
             sorted.sort((a, b) => collator.compare(a.album || '', b.album || '') || collator.compare(a.artist || '', b.artist || ''));
         } else if (state.sort === 'added') {
             sorted.sort((a, b) => String(b.added_at || '').localeCompare(String(a.added_at || '')));
+        } else if (state.sort === 'value') {
+            sorted.sort((a, b) => {
+                const left = valueOf(a);
+                const right = valueOf(b);
+                if (left === null && right === null) return collator.compare(a.artist || '', b.artist || '');
+                if (left === null) return 1;
+                if (right === null) return -1;
+                return state.valueDir * (left - right);
+            });
         } else {
             sorted.sort((a, b) => collator.compare(a.artist || '', b.artist || '') || collator.compare(a.album || '', b.album || ''));
         }
@@ -115,18 +163,51 @@
         const pending = album.status !== 'validated';
         const image = coverUrl(album, 'thumb');
         const year = album.year ? `<span class="year">${esc(album.year)}</span>` : '';
+        const value = valueOf(album);
+        const owner = String(album.owner || '').trim();
+        const selected = state.selected.has(album.id);
 
-        return `<button type="button" class="album" data-id="${esc(album.id)}">
+        return `<button type="button" class="album${selected ? ' is-selected' : ''}" data-id="${esc(album.id)}" aria-pressed="${selected}">
             <figure class="cover">
                 ${image ? `<img src="${esc(image)}" alt="" loading="lazy" decoding="async">` : ''}
+                <span class="tick" aria-hidden="true"></span>
                 ${pending ? '<span class="flag" title="À valider"></span>' : ''}
             </figure>
             <span class="meta">
                 <span class="artist">${esc(album.artist || 'Artiste inconnu')}</span>
                 <span class="title">${esc(album.album || 'Titre à compléter')}</span>
                 ${state.view === 'list' ? year : ''}
+                ${owner ? `<span class="owner">${esc(owner)}</span>` : ''}
+                ${value !== null ? `<span class="value">${esc(euroText(value))}</span>` : ''}
             </span>
         </button>`;
+    }
+
+    // Synthèse des vinyles correspondant aux filtres : calcul strictement local,
+    // aucune requête ni valorisation déclenchée par un changement de filtre.
+    function renderSummary(albums) {
+        const node = $('#summary');
+        if (albums.length === 0) {
+            node.hidden = true;
+            node.textContent = '';
+            return;
+        }
+
+        const values = albums.map(valueOf).filter((value) => value !== null);
+        const parts = [`<span>${number.format(albums.length)} vinyle${albums.length > 1 ? 's' : ''}</span>`];
+        if (values.length === 0) {
+            parts.push('<span>aucun valorisé</span>');
+        } else {
+            const sum = values.reduce((acc, value) => acc + value, 0);
+            parts.push(`<span>${number.format(values.length)} valorisé${values.length > 1 ? 's' : ''}</span>`);
+            parts.push(`<strong>${esc(euroText(sum))}</strong>`);
+            if (values.length < albums.length) {
+                parts.push('<span class="partial">valorisation partielle</span>');
+            }
+        }
+
+        node.hidden = false;
+        node.innerHTML = parts.join('');
     }
 
     function render() {
@@ -155,7 +236,24 @@
         chip.textContent = `${pending} à valider`;
         chip.classList.toggle('is-active', state.pendingOnly);
 
+        const valued = state.albums.filter((album) => valueOf(album) !== null).length;
+        const valueChip = $('#filter-value');
+        valueChip.hidden = valued === 0;
+        valueChip.classList.toggle('is-active', state.sort === 'value');
+        $('#value-dir').textContent = state.valueDir < 0 ? '↓' : '↑';
+
+        const unvalued = state.albums.length - valued;
+        const unvaluedChip = $('#filter-unvalued');
+        unvaluedChip.hidden = valued === 0;
+        unvaluedChip.textContent = `Non valorisés · ${number.format(unvalued)}`;
+        unvaluedChip.classList.toggle('is-active', state.unvaluedOnly);
+
+        renderOwners();
+        applyCoverSize();
+        renderSummary(albums);
+
         document.body.classList.toggle('is-list', state.view === 'list');
+        document.body.classList.toggle('is-selecting', state.selecting);
         $('#view-icon').innerHTML = state.view === 'list'
             ? '<path d="M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z"/>'
             : '<path d="M4 6h16M4 12h16M4 18h16"/>';
@@ -163,6 +261,32 @@
         document.querySelectorAll('.sorts button[data-sort]').forEach((button) => {
             button.classList.toggle('is-active', button.dataset.sort === state.sort);
         });
+
+        renderSelection();
+    }
+
+    function renderOwners() {
+        const select = $('#filter-owner');
+        const names = owners();
+        select.hidden = names.length === 0;
+        if (names.length === 0) {
+            state.owner = '';
+            return;
+        }
+        const current = state.owner;
+        select.innerHTML = ['<option value="">Tous les propriétaires</option>']
+            .concat(names.map((name) => `<option value="${esc(name)}">${esc(name)}</option>`))
+            .join('');
+        select.value = names.includes(current) ? current : '';
+        if (select.value !== current) state.owner = select.value;
+    }
+
+    function applyCoverSize() {
+        const grid = $('#grid');
+        grid.style.setProperty('--cover-size', `${state.coverSize}px`);
+        grid.dataset.dense = state.coverSize <= 130 ? '1' : '0';
+        const slider = $('#cover-size');
+        if (slider.value !== String(state.coverSize)) slider.value = String(state.coverSize);
     }
 
     async function loadCollection() {
@@ -211,6 +335,8 @@
         const cover = coverUrl(album, 'cover') || coverUrl(album, 'thumb');
         const genres = [...(album.genres || []), ...(album.styles || [])].filter(Boolean).join(' · ');
         const pending = album.status !== 'validated';
+        const value = valueOf(album);
+        const market = album.market || {};
 
         openSheet(`
             <div class="sheet-head">
@@ -222,6 +348,7 @@
                 <h3 class="album-title">${esc(album.album || 'Titre à compléter')}</h3>
                 <p class="album-artist">${esc(album.artist || 'Artiste inconnu')}</p>
                 <p class="muted">${[album.year || null, genres || null].filter(Boolean).map(esc).join(' · ') || 'Année et genres inconnus'}</p>
+                ${album.owner ? `<p class="muted">${esc(album.owner)}</p>` : ''}
                 ${pending ? '<p class="alert">Résultat à vérifier avant validation.</p>' : ''}
                 <div class="actions">
                     <button type="button" class="primary" data-action="edit">Modifier</button>
@@ -229,8 +356,24 @@
                     <button type="button" class="ghost" data-action="delete">Supprimer</button>
                 </div>
                 <details>
+                    <summary>Valorisation</summary>
+                    <p>${value !== null
+                        ? `${esc(euroText(market.low_eur ?? value))} – ${esc(euroText(market.high_eur ?? value))} · moyenne ${esc(euroText(value))}`
+                        : 'Non valorisé'}</p>
+                    <form class="stack" id="market-form">
+                        <label>Valeur basse (€)<input type="number" name="low" min="0" step="0.01" inputmode="decimal" value="${esc(market.low_eur ?? '')}"></label>
+                        <label>Valeur haute (€)<input type="number" name="high" min="0" step="0.01" inputmode="decimal" value="${esc(market.high_eur ?? '')}"></label>
+                        <div class="actions">
+                            <button type="submit" class="ghost">Enregistrer</button>
+                            <span class="muted" id="market-state"></span>
+                        </div>
+                    </form>
+                    ${market.checked_at ? `<p class="muted">Estimé le ${esc(formatDate(market.checked_at))}${market.source ? ` · ${esc(market.source)}` : ''}</p>` : ''}
+                </details>
+                <details>
                     <summary>Informations</summary>
                     <dl>
+                        <dt>Propriétaire</dt><dd>${esc(album.owner || '—')}</dd>
                         <dt>Rangement</dt><dd>${esc(album.category || '—')}</dd>
                         <dt>Commentaire</dt><dd>${esc(album.comment || '—')}</dd>
                         <dt>Ajouté le</dt><dd>${esc(formatDate(album.added_at))}</dd>
@@ -249,6 +392,38 @@
         const validate = sheet.querySelector('[data-action="validate"]');
         if (validate) validate.addEventListener('click', () => validateAlbum(album));
         sheet.querySelector('[data-action="delete"]').addEventListener('click', () => deleteAlbum(album));
+
+        const marketForm = sheet.querySelector('#market-form');
+        marketForm.addEventListener('submit', async (event) => {
+            event.preventDefault();
+            const data = new FormData(marketForm);
+            const low = String(data.get('low') || '').trim();
+            const high = String(data.get('high') || '').trim();
+            const stateNode = sheet.querySelector('#market-state');
+            if (low === '' || high === '') {
+                stateNode.textContent = 'Deux valeurs sont nécessaires.';
+                return;
+            }
+            try {
+                const result = await request(`/api/albums/${encodeURIComponent(album.id)}`, {
+                    method: 'PATCH',
+                    body: {
+                        market: {
+                            low_eur: Number(low),
+                            high_eur: Number(high),
+                            source: 'manuel',
+                            checked_at: new Date().toISOString(),
+                        },
+                    },
+                });
+                const index = state.albums.findIndex((item) => item.id === album.id);
+                if (index !== -1) state.albums[index] = result.album;
+                render();
+                openAlbum(album.id);
+            } catch (error) {
+                stateNode.textContent = error.message;
+            }
+        });
     }
 
     function openEditor(album) {
@@ -265,6 +440,8 @@
                     <label>Album<input type="text" name="album" value="${esc(album.album || '')}"></label>
                     <label>Année<input type="number" name="year" min="1900" max="2100" inputmode="numeric" value="${esc(album.year || '')}"></label>
                     <label>Genres et styles<input type="text" name="genres" value="${esc([...(album.genres || []), ...(album.styles || [])].join(', '))}" placeholder="rock, pop, jazz…"></label>
+                    <label>Propriétaire<input type="text" name="owner" list="owner-list" value="${esc(album.owner || '')}" placeholder="Facultatif" autocomplete="off"></label>
+                    <datalist id="owner-list">${owners().map((name) => `<option value="${esc(name)}"></option>`).join('')}</datalist>
                     <label>Rangement<input type="text" name="category" value="${esc(album.category || '')}" placeholder="Facultatif"></label>
                     <label>Commentaire<textarea name="comment" placeholder="Facultatif">${esc(album.comment || '')}</textarea></label>
                     <p class="muted" id="form-error" hidden></p>
@@ -293,6 +470,7 @@
                 year: year === '' ? null : Number(year),
                 genres,
                 styles: [],
+                owner: String(data.get('owner') || '').trim(),
                 category: String(data.get('category') || '').trim(),
                 comment: String(data.get('comment') || '').trim(),
             };
@@ -376,6 +554,13 @@
                         <select id="resolution">
                             ${presets.map((preset) => `<option value="${esc(preset.name)}" ${preset.name === current ? 'selected' : ''}>${esc(preset.label)}</option>`).join('')}
                         </select>
+                    </label>
+                    <label>Propriétaire (facultatif)
+                        <input type="text" id="import-owner" list="import-owner-list" autocomplete="off"
+                            placeholder="Appliqué à tous les vinyles de cet import">
+                        <datalist id="import-owner-list">
+                            ${owners().map((name) => `<option value="${esc(name)}"></option>`).join('')}
+                        </datalist>
                     </label>
                 </form>
                 <div class="progress" id="progress" hidden><span></span></div>
@@ -555,6 +740,18 @@
     }
 
     async function finishImport() {
+        const ownerInput = importer.querySelector('#import-owner');
+        const owner = String(ownerInput ? ownerInput.value : '').trim();
+        if (owner && state.importId) {
+            try {
+                const detail = await request(`/api/imports/${encodeURIComponent(state.importId)}`);
+                const ids = ((detail.import && detail.import.items) || []).map((item) => item.album_id).filter(Boolean);
+                if (ids.length > 0) {
+                    const applied = await request('/api/albums/owner', { method: 'POST', body: { ids, owner } });
+                    mergeAlbums(applied.albums || []);
+                }
+            } catch { /* le propriétaire reste modifiable dans la fiche */ }
+        }
         if (state.importId) {
             try {
                 await request(`/api/imports/${encodeURIComponent(state.importId)}/close`, { method: 'POST' });
@@ -585,39 +782,403 @@
         });
     }
 
-    // --- Réglages -----------------------------------------------------------
+    // --- Sélection ----------------------------------------------------------
 
-    function openSettings() {
-        const meta = state.meta || {};
-        const analyses = state.albums.map((album) => album.analysis).filter(Boolean);
-        const tokens = analyses.reduce((sum, item) => sum + (item.prompt_tokens || 0) + (item.completion_tokens || 0), 0);
-        const cost = analyses.reduce((sum, item) => sum + (item.cost_usd || 0), 0);
+    function selectedIds() {
+        return [...state.selected].filter((id) => findAlbum(id) !== null);
+    }
+
+    function selectionSummary(ids) {
+        if (ids.length === 0) return '';
+        const values = ids.map(findAlbum).map(valueOf).filter((value) => value !== null);
+        if (values.length === 0) return 'Aucun vinyle valorisé';
+        const total = values.reduce((sum, value) => sum + value, 0);
+        if (values.length === ids.length) return euroText(total);
+        return `${euroText(total)} · ${values.length}/${ids.length} valorisés`;
+    }
+
+    function renderSelection() {
+        const ids = selectedIds();
+        const bar = $('#selection');
+        const visible = state.selecting && ids.length > 0;
+        bar.hidden = !visible;
+        document.body.classList.toggle('has-selection', visible);
+
+        const toggle = $('#toggle-select');
+        toggle.setAttribute('aria-pressed', state.selecting ? 'true' : 'false');
+        toggle.textContent = state.selecting ? 'Annuler' : 'Sélectionner';
+
+        $('#selection-count').textContent = ids.length === 1 ? '1 vinyle' : `${ids.length} vinyles`;
+        $('#selection-value').textContent = selectionSummary(ids);
+        $('#assign-owner').disabled = ids.length === 0;
+    }
+
+    function toggleSelected(id) {
+        if (state.selected.has(id)) {
+            state.selected.delete(id);
+        } else {
+            state.selected.add(id);
+        }
+        render();
+    }
+
+    function setSelecting(on) {
+        state.selecting = on;
+        if (!on) state.selected.clear();
+        render();
+    }
+
+    function mergeAlbums(albums) {
+        (albums || []).forEach((album) => {
+            const index = state.albums.findIndex((item) => item.id === album.id);
+            if (index !== -1) {
+                state.albums[index] = album;
+            } else {
+                state.albums.push(album);
+            }
+        });
+        recalcCounters();
+    }
+
+    // --- Affectation d'un propriétaire ---------------------------------------
+
+    function openOwnerAssign() {
+        const ids = selectedIds();
+        if (ids.length === 0) return;
 
         openSheet(`
             <div class="sheet-head">
-                <h2>Réglages</h2>
+                <h2>Propriétaire</h2>
+                <button type="button" class="icon" data-close aria-label="Fermer">&times;</button>
+            </div>
+            <div class="sheet-body">
+                <p class="muted">${ids.length === 1 ? '1 vinyle sélectionné' : `${ids.length} vinyles sélectionnés`}</p>
+                <form class="stack" id="owner-form">
+                    <label>Nom<input type="text" name="owner" list="owner-options" autocomplete="off"
+                                    placeholder="Nom, ou vide pour retirer" maxlength="60"></label>
+                    <datalist id="owner-options">
+                        ${owners().map((name) => `<option value="${esc(name)}"></option>`).join('')}
+                    </datalist>
+                    <p class="alert" id="owner-error" hidden></p>
+                    <div class="actions">
+                        <button type="submit" class="primary">Appliquer</button>
+                        <button type="button" class="ghost" data-close>Annuler</button>
+                    </div>
+                </form>
+            </div>
+        `);
+
+        sheet.querySelector('[data-close]').addEventListener('click', closeSheet);
+        sheet.querySelector('#owner-form').addEventListener('submit', async (event) => {
+            event.preventDefault();
+            const value = String(new FormData(event.target).get('owner') || '').trim();
+            try {
+                const result = await request('/api/albums/owner', {
+                    method: 'POST', body: { ids, owner: value },
+                });
+                mergeAlbums(result.albums);
+                render();
+                closeSheet();
+            } catch (error) {
+                const target = sheet.querySelector('#owner-error');
+                target.hidden = false;
+                target.textContent = error.message;
+            }
+        });
+    }
+
+    // --- Valorisation -------------------------------------------------------
+
+    const VALUE_CHUNK = 24;
+
+    function openValuation() {
+        const ids = selectedIds();
+        if (ids.length === 0) return;
+
+        const valued = ids.filter((id) => valueOf(findAlbum(id)) !== null).length;
+        const detail = ids.length === 1 ? '1 vinyle sélectionné' : `${ids.length} vinyles sélectionnés`;
+
+        openSheet(`
+            <div class="sheet-head">
+                <h2>Valoriser</h2>
+                <button type="button" class="icon" data-close aria-label="Fermer">&times;</button>
+            </div>
+            <div class="sheet-body">
+                <p class="muted">${esc(detail)}${valued > 0 ? ` · ${valued} déjà valorisé${valued > 1 ? 's' : ''}` : ''}</p>
+                <label class="check"><input type="checkbox" id="skip-valued" checked> Ignorer les vinyles déjà valorisés</label>
+                <p class="muted">Estimation indicative pour des éditions courantes, d'après l'artiste et le titre.
+                   Aucune photo n'est transmise et aucune valorisation n'est lancée sans confirmation.</p>
+                <div class="progress" id="value-progress" hidden><span></span></div>
+                <p class="muted" id="value-status"></p>
+                <p class="alert" id="value-error" hidden></p>
+                <div class="actions">
+                    <button type="button" class="primary" id="start-value">Lancer l'estimation</button>
+                    <button type="button" class="ghost" data-close>Annuler</button>
+                </div>
+            </div>
+        `);
+
+        const bar = sheet.querySelector('#value-progress');
+        const status = sheet.querySelector('#value-status');
+        const error = sheet.querySelector('#value-error');
+        const start = sheet.querySelector('#start-value');
+        const cancel = sheet.querySelector('.actions [data-close]');
+
+        sheet.querySelectorAll('[data-close]').forEach((button) => button.addEventListener('click', closeSheet));
+
+        start.addEventListener('click', async () => {
+            const skip = sheet.querySelector('#skip-valued').checked;
+            start.disabled = true;
+            error.hidden = true;
+            status.textContent = 'Estimation en cours…';
+
+            let priced = 0;
+            let ignored = 0;
+            let cost = 0;
+            bar.hidden = false;
+
+            try {
+                for (let index = 0; index < ids.length; index += VALUE_CHUNK) {
+                    const slice = ids.slice(index, index + VALUE_CHUNK);
+                    const result = await request('/api/valuation', {
+                        method: 'POST', body: { ids: slice, skip_valued: skip },
+                    });
+
+                    const updated = result.albums || [];
+                    mergeAlbums(updated);
+                    priced += updated.length;
+                    ignored += (result.ignored || []).length;
+                    cost += Number(result.metrics && result.metrics.cost_usd ? result.metrics.cost_usd : 0);
+
+                    const done = Math.min(ids.length, index + slice.length);
+                    bar.querySelector('span').style.width = `${Math.round((done / ids.length) * 100)}%`;
+                    status.textContent = `${done}/${ids.length} traités…`;
+                    render();
+                }
+
+                bar.hidden = true;
+                const parts = [`${priced} valorisé${priced > 1 ? 's' : ''}`];
+                if (ignored > 0) parts.push(`${ignored} ignoré${ignored > 1 ? 's' : ''}`);
+                if (cost > 0) parts.push(`${money.format(cost)} de tokens`);
+                status.textContent = parts.join(' · ');
+                cancel.textContent = 'Fermer';
+                start.hidden = true;
+            } catch (failure) {
+                bar.hidden = true;
+                error.hidden = false;
+                error.textContent = failure.message;
+                status.textContent = '';
+                start.disabled = false;
+            }
+        });
+    }
+
+    // --- Revalorisation de toute la collection (administration) -------------
+
+    const REVALUE_CHUNK = 40;
+
+    function openRevaluation() {
+        const total = state.albums.length;
+        if (total === 0) return;
+        const valued = state.albums.filter((album) => valueOf(album) !== null).length;
+        const detail = total === 1 ? '1 vinyle' : `${number.format(total)} vinyles`;
+        const already = valued > 0
+            ? ` · ${number.format(valued)} déjà valorisé${valued > 1 ? 's' : ''}, estimations remplacées`
+            : '';
+
+        openSheet(`
+            <div class="sheet-head">
+                <h2>Revaloriser la collection</h2>
+                <button type="button" class="icon" data-close aria-label="Fermer">&times;</button>
+            </div>
+            <div class="sheet-body">
+                <p class="muted">Toute la collection, quels que soient les filtres et la sélection · ${esc(detail + already)}.</p>
+                <p class="muted">Seuls l'artiste et le titre sont transmis, sans photo. Les anciennes estimations
+                   sont conservées si la nouvelle estimation d'un vinyle échoue.</p>
+                <div class="progress" id="revalue-progress" hidden><span></span></div>
+                <p class="muted" id="revalue-status"></p>
+                <p class="alert" id="revalue-error" hidden></p>
+                <div class="actions">
+                    <button type="button" class="primary" id="start-revalue">Lancer la revalorisation</button>
+                    <button type="button" class="ghost" data-close>Annuler</button>
+                </div>
+            </div>
+        `);
+
+        const bar = sheet.querySelector('#revalue-progress');
+        const status = sheet.querySelector('#revalue-status');
+        const error = sheet.querySelector('#revalue-error');
+        const start = sheet.querySelector('#start-revalue');
+        const cancel = sheet.querySelector('.actions [data-close]');
+
+        sheet.querySelectorAll('[data-close]').forEach((button) => button.addEventListener('click', closeSheet));
+
+        start.addEventListener('click', async () => {
+            start.disabled = true;
+            error.hidden = true;
+            bar.hidden = false;
+            status.textContent = 'Revalorisation en cours…';
+
+            let offset = 0;
+            let priced = 0;
+            let ignored = 0;
+            let cost = 0;
+
+            try {
+                for (;;) {
+                    const result = await request('/api/valuation', {
+                        method: 'POST',
+                        body: { scope: 'collection', offset, limit: REVALUE_CHUNK },
+                    });
+
+                    const updated = result.albums || [];
+                    mergeAlbums(updated);
+                    priced += updated.length;
+                    ignored += (result.ignored || []).length;
+                    cost += Number(result.metrics && result.metrics.cost_usd ? result.metrics.cost_usd : 0);
+
+                    const remaining = Number(result.remaining || 0);
+                    const done = Math.max(0, total - remaining);
+                    bar.querySelector('span').style.width = `${Math.round((done / total) * 100)}%`;
+                    status.textContent = `${number.format(Math.min(done, total))}/${number.format(total)} traités…`;
+                    render();
+
+                    if (remaining <= 0) break;
+                    offset += REVALUE_CHUNK;
+                }
+
+                await loadCollection().catch(() => {});
+                bar.hidden = true;
+                const parts = [`${number.format(priced)} revalorisé${priced > 1 ? 's' : ''}`];
+                if (ignored > 0) parts.push(`${number.format(ignored)} sans estimation`);
+                if (cost > 0) parts.push(`${money.format(cost)} de tokens`);
+                status.textContent = parts.join(' · ');
+                cancel.textContent = 'Fermer';
+                start.hidden = true;
+            } catch (failure) {
+                bar.hidden = true;
+                error.hidden = false;
+                error.textContent = failure.message;
+                status.textContent = '';
+                start.disabled = false;
+            }
+        });
+    }
+
+    // --- Menu ---------------------------------------------------------------
+
+    function openMenu() {
+        const ids = selectedIds();
+        const hint = ids.length === 0
+            ? 'Aucune sélection'
+            : (ids.length === 1 ? '1 vinyle' : `${ids.length} vinyles`);
+        const disabled = ids.length === 0 ? ' disabled' : '';
+
+        openSheet(`
+            <div class="sheet-head">
+                <h2>Menu</h2>
+                <button type="button" class="icon" data-close aria-label="Fermer">&times;</button>
+            </div>
+            <div class="sheet-body">
+                <ul class="menu">
+                    <li><button type="button" id="menu-select">${state.selecting ? 'Quitter la sélection' : 'Sélectionner des vinyles'}</button></li>
+                    <li><button type="button" id="menu-value"${disabled}>Valoriser la sélection<span class="hint">${esc(hint)}</span></button></li>
+                    <li><button type="button" id="menu-owner"${disabled}>Affecter un propriétaire<span class="hint">${esc(hint)}</span></button></li>
+                    <li><button type="button" id="menu-revalue">Revaloriser la collection<span class="hint">${esc(state.albums.length === 1 ? '1 vinyle' : `${number.format(state.albums.length)} vinyles`)}</span></button></li>
+                    <li><button type="button" id="menu-diagnostic">Réglages et diagnostic</button></li>
+                    <li><a href="${basePath}/api/export.csv">Exporter en CSV</a></li>
+                    <li><a href="${basePath}/api/backup">Sauvegarder la collection</a></li>
+                    <li><a href="${basePath}/logout" class="danger">Se déconnecter</a></li>
+                </ul>
+            </div>
+        `);
+
+        sheet.querySelector('[data-close]').addEventListener('click', closeSheet);
+        sheet.querySelector('#menu-select').addEventListener('click', () => {
+            setSelecting(!state.selecting);
+            if (state.selecting) closeSheet();
+        });
+        sheet.querySelector('#menu-value').addEventListener('click', openValuation);
+        sheet.querySelector('#menu-owner').addEventListener('click', openOwnerAssign);
+        sheet.querySelector('#menu-revalue').addEventListener('click', openRevaluation);
+        sheet.querySelector('#menu-diagnostic').addEventListener('click', openDiagnostic);
+    }
+
+    // --- Réglages et diagnostic ---------------------------------------------
+
+    function usageList(usage) {
+        const categories = (usage && usage.categories) || {};
+        const blocks = ['recognition', 'valuation'].map((key) => categories[key]).filter(Boolean);
+        if (blocks.length === 0) return '<p class="muted">Aucune consommation enregistrée.</p>';
+
+        const rows = blocks.map((block) => {
+            const label = `<dt>${esc(block.label || block.key || '—')}</dt>`;
+            if (!block.requests) return `${label}<dd class="muted">Aucun appel</dd>`;
+            const last = block.last_cost_usd > 0 ? money.format(block.last_cost_usd) : '—';
+            return `${label}<dd>${number.format(block.requests)} requête${block.requests > 1 ? 's' : ''} · `
+                + `${number.format(block.prompt_tokens || 0)} tokens entrée · ${number.format(block.completion_tokens || 0)} sortie<br>`
+                + `dernier appel ${last} · cumulé ${money.format(block.cost_usd || 0)}</dd>`;
+        });
+
+        const total = usage.total;
+        if (total) {
+            rows.push(`<dt>Total général</dt><dd>${number.format(total.requests || 0)} requêtes · `
+                + `${number.format(total.prompt_tokens || 0)} entrée · ${number.format(total.completion_tokens || 0)} sortie<br>`
+                + `${money.format(total.cost_usd || 0)} cumulés</dd>`);
+        }
+        return `<dl>${rows.join('')}</dl>`;
+    }
+
+    function openDiagnostic() {
+        const meta = state.meta || {};
+        const analyses = state.albums.map((album) => album.analysis).filter(Boolean);
+        const values = state.albums.map(valueOf).filter((value) => value !== null);
+        const worth = values.reduce((sum, value) => sum + value, 0);
+
+        openSheet(`
+            <div class="sheet-head">
+                <h2>Réglages et diagnostic</h2>
                 <button type="button" class="icon" data-close aria-label="Fermer">&times;</button>
             </div>
             <div class="sheet-body">
                 <dl>
                     <dt>Reconnaissance</dt><dd>${esc(meta.provider || '—')} · ${esc(meta.model || '—')}</dd>
+                    <dt>Valorisation</dt><dd>${esc(meta.valuation ? meta.valuation.model : 'modèle courant')}</dd>
                     <dt>Qualité par défaut</dt><dd>${esc(meta.default_resolution || '—')}</dd>
                     <dt>Analyses</dt><dd>${number.format(analyses.length)}</dd>
-                    <dt>Tokens cumulés</dt><dd>${number.format(tokens)}</dd>
-                    <dt>Coût cumulé</dt><dd>${money.format(cost)}</dd>
                 </dl>
+
+                <h3 class="section">Consommation</h3>
+                <div id="usage"><p class="muted">Chargement…</p></div>
+
+                <h3 class="section">Collection</h3>
+                <dl>
+                    <dt>Vinyles valorisés</dt><dd>${number.format(values.length)} / ${number.format(state.albums.length)}</dd>
+                    <dt>Valeur cumulée</dt><dd>${values.length === 0 ? '—' : euroText(worth)}</dd>
+                </dl>
+
                 <div class="actions">
                     <a class="ghost" role="button" href="${basePath}/api/export.csv" style="min-height:44px;display:inline-flex;align-items:center;padding:0 14px;border-radius:6px;text-decoration:none">Exporter en CSV</a>
                     <a class="ghost" role="button" href="${basePath}/api/backup" style="min-height:44px;display:inline-flex;align-items:center;padding:0 14px;border-radius:6px;text-decoration:none">Sauvegarder</a>
                 </div>
-                <p class="muted" style="margin-top:14px">${esc(meta.pricing ? meta.pricing.note : '')}</p>
-                <div class="actions">
-                    <a class="ghost" role="button" href="${basePath}/logout" style="min-height:44px;display:inline-flex;align-items:center;padding:0 14px;border-radius:6px;text-decoration:none;color:var(--danger)">Se déconnecter</a>
-                </div>
+                <p class="muted" style="margin-top:14px">Journal limité aux 500 derniers appels facturés.</p>
+                <p class="muted">${esc(meta.pricing ? meta.pricing.note : '')}</p>
             </div>
         `);
 
         sheet.querySelector('[data-close]').addEventListener('click', closeSheet);
+
+        const slot = () => sheet.querySelector('#usage');
+        request('/api/usage')
+            .then((usage) => {
+                const node = slot();
+                if (!node) return;
+                node.innerHTML = usageList(usage);
+            })
+            .catch((failure) => {
+                const node = slot();
+                if (node) node.innerHTML = `<p class="muted">${esc(failure.message)}</p>`;
+            });
     }
 
     // --- Démarrage ----------------------------------------------------------
@@ -638,15 +1199,37 @@
 
         document.querySelectorAll('.sorts button[data-sort]').forEach((button) => {
             button.addEventListener('click', () => {
-                if (button.dataset.sort === 'pending') {
+                const sort = button.dataset.sort;
+                if (sort === 'pending') {
                     state.pendingOnly = !state.pendingOnly;
+                } else if (sort === 'unvalued') {
+                    state.unvaluedOnly = !state.unvaluedOnly;
+                } else if (sort === 'value' && state.sort === 'value') {
+                    state.valueDir = state.valueDir < 0 ? 1 : -1;
+                    localStorage.setItem('vinyle.valueDir', state.valueDir < 0 ? 'desc' : 'asc');
                 } else {
-                    state.sort = button.dataset.sort;
+                    state.sort = sort;
                     localStorage.setItem('vinyle.sort', state.sort);
                 }
                 render();
             });
         });
+
+        $('#filter-owner').addEventListener('change', (event) => {
+            state.owner = event.target.value;
+            render();
+        });
+
+        $('#cover-size').addEventListener('input', (event) => {
+            state.coverSize = Number(event.target.value) || 150;
+            localStorage.setItem('vinyle.coverSize', String(state.coverSize));
+            applyCoverSize();
+        });
+
+        $('#toggle-select').addEventListener('click', () => setSelecting(!state.selecting));
+
+        $('#end-selection').addEventListener('click', () => setSelecting(false));
+        $('#assign-owner').addEventListener('click', openOwnerAssign);
 
         $('#toggle-view').addEventListener('click', () => {
             state.view = state.view === 'list' ? 'grid' : 'list';
@@ -662,11 +1245,16 @@
             }
         });
 
-        $('#open-settings').addEventListener('click', openSettings);
+        $('#open-menu').addEventListener('click', openMenu);
 
         $('#grid').addEventListener('click', (event) => {
             const card = event.target.closest('.album');
-            if (card) openAlbum(card.dataset.id);
+            if (!card) return;
+            if (state.selecting) {
+                toggleSelected(card.dataset.id);
+            } else {
+                openAlbum(card.dataset.id);
+            }
         });
 
         ['#file-camera', '#file-picker'].forEach((selector) => {

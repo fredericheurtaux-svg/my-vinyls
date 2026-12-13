@@ -32,8 +32,8 @@ use Vinyle\View;
         <div class="bar-top">
             <h1><?= View::escape($appName) ?></h1>
             <p class="count" id="count" aria-live="polite"></p>
-            <button type="button" class="icon" id="open-settings" aria-label="Réglages">
-                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h10"/></svg>
+            <button type="button" class="icon" id="open-menu" aria-label="Menu">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
             </button>
         </div>
 
@@ -51,12 +51,25 @@ use Vinyle\View;
             </button>
         </div>
 
-        <div class="sorts" role="group" aria-label="Trier">
+        <div class="sorts" role="group" aria-label="Trier et filtrer">
             <button type="button" data-sort="artist" class="is-active">Artiste</button>
             <button type="button" data-sort="title">Titre</button>
             <button type="button" data-sort="added">Ajout</button>
+            <button type="button" data-sort="value" id="filter-value" hidden>Valeur <span class="dir" id="value-dir">&darr;</span></button>
             <button type="button" data-sort="pending" id="filter-pending" hidden></button>
+            <button type="button" data-sort="unvalued" id="filter-unvalued" hidden>Non valorisés</button>
         </div>
+
+        <div class="tools">
+            <select id="filter-owner" aria-label="Filtrer par propriétaire" hidden></select>
+            <label class="size">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4z"/></svg>
+                <input type="range" id="cover-size" min="80" max="300" step="10" value="150" aria-label="Taille des pochettes">
+            </label>
+            <button type="button" class="chip" id="toggle-select" aria-pressed="false">Sélectionner</button>
+        </div>
+
+        <p class="summary" id="summary" hidden></p>
     </header>
 
     <main>
@@ -67,6 +80,15 @@ use Vinyle\View;
 
     <dialog id="sheet" class="sheet"></dialog>
     <dialog id="importer" class="sheet"></dialog>
+
+    <div class="selection" id="selection" hidden>
+        <div class="selection-info">
+            <strong id="selection-count"></strong>
+            <span id="selection-value"></span>
+        </div>
+        <button type="button" class="ghost" id="assign-owner">Propriétaire</button>
+        <button type="button" class="ghost" id="end-selection">Terminer</button>
+    </div>
 
     <input type="file" id="file-camera" accept="image/*" capture="environment" multiple hidden>
     <input type="file" id="file-picker" accept="image/*" multiple hidden>

@@ -42,7 +42,7 @@ final class Recognition
             'cacheHitTokens' => $result['usage']['cacheHitTokens'],
         ]);
 
-        return [
+        $record = [
             'resolution' => $presetName,
             'detail' => $preset['detail'],
             'artist' => $prediction['artist'],
@@ -67,6 +67,10 @@ final class Recognition
             'raw_json' => $result['json'],
             'created_at' => Text::nowIso(),
         ];
+
+        Usage::record(Usage::RECOGNITION, $record);
+
+        return $record;
     }
 
     /**

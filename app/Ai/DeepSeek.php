@@ -18,7 +18,7 @@ use Vinyle\HttpException;
  * - Le mode « thinking » est actif par défaut : on le désactive, car il gonfle
  *   les tokens de sortie (donc le coût et la latence) sans gain ici.
  */
-final class DeepSeek implements Provider
+final class DeepSeek implements Provider, Estimator
 {
     /** @param array<string, mixed> $cfg */
     public function __construct(private array $cfg) {}
@@ -40,15 +40,9 @@ final class DeepSeek implements Provider
 
     public function identifyCover(array $input): array
     {
-        if (!$this->available()) {
-            throw new ProviderError(
-                'Clé API DeepSeek absente. Renseignez-la dans config/config.php ou utilisez le fournisseur « mock ».',
-                null,
-                'missing_api_key',
-            );
-        }
+        $this->requireKey();
 
-        $body = [
+        return $this->send([
             'model' => $this->model(),
             'messages' => [
                 ['role' => 'system', 'content' => $input['system']],
@@ -71,8 +65,50 @@ final class DeepSeek implements Provider
             'temperature' => 0,
             'max_tokens' => 400,
             'stream' => false,
-        ];
+        ]);
+    }
 
+    /**
+     * Estimation de valeur : appel strictement textuel, sans aucune image.
+     *
+     * @param array{system: string, user: string} $input
+     * @return array{json: array<string, mixed>, usage: array{promptTokens: int, completionTokens: int, cacheHitTokens: int}}
+     */
+    public function estimateValues(array $input): array
+    {
+        $this->requireKey();
+
+        return $this->send([
+            'model' => $this->model(),
+            'messages' => [
+                ['role' => 'system', 'content' => $input['system']],
+                ['role' => 'user', 'content' => $input['user']],
+            ],
+            'response_format' => ['type' => 'json_object'],
+            'thinking' => ['type' => 'disabled'],
+            'temperature' => 0,
+            'max_tokens' => 700,
+            'stream' => false,
+        ]);
+    }
+
+    private function requireKey(): void
+    {
+        if (!$this->available()) {
+            throw new ProviderError(
+                'Clé API DeepSeek absente. Renseignez-la dans config/config.php ou utilisez le fournisseur « mock ».',
+                null,
+                'missing_api_key',
+            );
+        }
+    }
+
+    /**
+     * @param array<string, mixed> $body
+     * @return array{json: array<string, mixed>, usage: array{promptTokens: int, completionTokens: int, cacheHitTokens: int}}
+     */
+    private function send(array $body): array
+    {
         $json = json_encode($body, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
         if ($json === false) {
             throw new ProviderError('Requête illisible.', null, 'encode_error');

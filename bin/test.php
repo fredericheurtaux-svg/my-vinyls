@@ -13,10 +13,14 @@ require __DIR__ . '/../app/bootstrap.php';
 
 use Vinyle\Ai\DeepSeek;
 use Vinyle\Ai\ProviderError;
+use Vinyle\Collection;
+use Vinyle\Config;
 use Vinyle\Pricing;
 use Vinyle\Presets;
 use Vinyle\Recognition;
 use Vinyle\Text;
+use Vinyle\Usage;
+use Vinyle\Valuation;
 
 $passed = 0;
 $failed = 0;
@@ -175,6 +179,135 @@ check('empreintes identiques malgré les accents', Text::fingerprint('Björk', '
 check('empreintes distinctes', Text::fingerprint('Air', 'Moon Safari') !== Text::fingerprint('Air', 'Talkie Walkie'), true);
 check('uuid au bon format', preg_match('/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/', Text::uuid()), 1);
 check('clean tronque', Text::limit(str_repeat('a', 50), 10), str_repeat('a', 10));
+
+// --- Propriétaire et valorisation ----------------------------------------
+
+section('Collection::build (propriétaire)');
+
+$built = Collection::build(['artist' => 'Air', 'album' => 'Moon Safari']);
+check('propriétaire absent · null', $built['owner'], null);
+check('valeur absente · marché neutre', $built['market']['value_eur'], null);
+check('devise par défaut', $built['market']['currency'], 'EUR');
+$owned = Collection::build(['artist' => 'Air', 'album' => 'Moon Safari', 'owner' => '  Fred  ']);
+check('propriétaire nettoyé', $owned['owner'], 'Fred');
+check('propriétaire trop long tronqué', mb_strlen(Collection::build(['owner' => str_repeat('a', 90)])['owner']), 60);
+check('propriétaire vide · null', Collection::build(['owner' => '   '])['owner'], null);
+
+section('Collection::build (valorisation)');
+
+$priced = Collection::build(['artist' => 'Air', 'album' => 'Moon Safari', 'market' => [
+    'low_eur' => 8,
+    'high_eur' => 15,
+    'value_eur' => 999,
+    'checked_at' => '2026-01-06T10:00:00+00:00',
+    'source' => 'ia',
+]]);
+check('moyenne recalculée', $priced['market']['value_eur'], 11.5);
+check('borne basse conservée', $priced['market']['low_eur'], 8.0);
+check('borne haute conservée', $priced['market']['high_eur'], 15.0);
+check('source conservée', $priced['market']['source'], 'ia');
+check('bornes inversées corrigées', Collection::build(['market' => ['low_eur' => 20, 'high_eur' => 5]])['market']['value_eur'], 12.5);
+check('borne négative rejetée', Collection::build(['market' => ['low_eur' => -3, 'high_eur' => 10]])['market']['value_eur'], null);
+check('valeur seule sans bornes ignorée', Collection::build(['market' => ['value_eur' => 12]])['market']['value_eur'], 12.0);
+check('valeur nulle · non valorisé', Collection::build(['market' => ['value_eur' => 0]])['market']['value_eur'], null);
+
+section('Valuation');
+
+$requested = [
+    ['id' => 'a1', 'artist' => 'Air', 'album' => 'Moon Safari'],
+    ['id' => 'a2', 'artist' => 'Air', 'album' => 'Talkie Walkie'],
+    ['id' => 'a3', 'artist' => 'Air', 'album' => 'Virgin Suicides'],
+];
+$normalized = Valuation::normalize(['estimates' => [
+    ['id' => 'a1', 'low' => 8, 'high' => 15],
+    ['id' => 'a2', 'low_eur' => '12,50', 'high_eur' => '20,00'],
+    ['id' => 'zz', 'low' => 1, 'high' => 2],
+]], $requested, '2026-01-06T10:00:00+00:00');
+check('moyenne calculée pour a1', $normalized['a1']['value_eur'], 11.5);
+check('virgule décimale acceptée', $normalized['a2']['low_eur'], 12.5);
+check('identifiant inconnu ignoré', isset($normalized['zz']), false);
+check('estimation manquante · null', $normalized['a3'], null);
+check('date de valorisation posée', $normalized['a1']['checked_at'], '2026-01-06T10:00:00+00:00');
+check('clé « items » acceptée', array_keys(Valuation::normalize(['items' => [['id' => 'a1', 'low' => 5, 'high' => 5]]], [$requested[0]]))[0], 'a1');
+check('réponse vide · null partout', Valuation::normalize([], [$requested[0]])['a1'], null);
+check('b = a · moyenne stable', Valuation::market(10.0, 10.0)['value_eur'], 10.0);
+check('moyenne arrondie au centime', Valuation::market(8.33, 12.34)['value_eur'], 10.34);
+
+$items = [];
+for ($i = 1; $i <= 5; $i++) {
+    $items[] = ['id' => 'p' . $i, 'artist' => 'Air', 'album' => 'Album ' . $i];
+}
+[$firstPage, $rest] = Valuation::page($items, 0, 2);
+check('tranche · deux éléments', array_column($firstPage, 'id'), ['p1', 'p2']);
+check('tranche · restants', $rest, 3);
+[$secondPage, $rest] = Valuation::page($items, 2, 2);
+check('tranche suivante', array_column($secondPage, 'id'), ['p3', 'p4']);
+check('restants après deux tranches', $rest, 1);
+[$lastPage, $rest] = Valuation::page($items, 4, 2);
+check('dernière tranche partielle', array_column($lastPage, 'id'), ['p5']);
+check('plus rien à traiter', $rest, 0);
+check('sans limite · tout reste', count(Valuation::page($items, 0, 0)[0]), 5);
+check('décalage hors bornes · vide', Valuation::page($items, 9, 2)[0], []);
+check('décalage négatif corrigé', array_column(Valuation::page($items, -3, 2)[0], 'id'), ['p1', 'p2']);
+
+section('Usage (journal de consommation)');
+
+$originalConfig = require __DIR__ . '/../config/config.php';
+$sandbox = sys_get_temp_dir() . '/vinyle-usage-' . bin2hex(random_bytes(4));
+mkdir($sandbox . '/backups', 0o775, true);
+Config::load(array_merge($originalConfig, ['paths' => array_merge(
+    (array) ($originalConfig['paths'] ?? []),
+    ['data' => $sandbox, 'backups' => $sandbox . '/backups'],
+)]));
+
+check('journal vide au départ', Usage::summary()['total']['requests'], 0);
+Usage::record(Usage::RECOGNITION, [
+    'provider' => 'deepseek', 'model' => 'deepseek-flash',
+    'prompt_tokens' => 1200, 'completion_tokens' => 80, 'cost_usd' => 0.0005,
+]);
+Usage::record(Usage::RECOGNITION, [
+    'provider' => 'deepseek', 'model' => 'deepseek-flash',
+    'prompt_tokens' => 1000, 'completion_tokens' => 60, 'cost_usd' => 0.0003,
+]);
+Usage::record(Usage::VALUATION, [
+    'provider' => 'deepseek', 'model' => 'deepseek-flash',
+    'prompt_tokens' => 900, 'completion_tokens' => 300, 'cost_usd' => 0.0002,
+]);
+
+$usage = Usage::summary();
+check('reconnaissance · 2 requêtes', $usage['categories']['recognition']['requests'], 2);
+check('valorisation · 1 requête', $usage['categories']['valuation']['requests'], 1);
+check('tokens entrants cumulés', $usage['categories']['recognition']['prompt_tokens'], 2200);
+check('tokens sortants cumulés', $usage['categories']['valuation']['completion_tokens'], 300);
+checkClose('coût cumulé reconnaissance', $usage['categories']['recognition']['cost_usd'], 0.0008);
+checkClose('coût cumulé valorisation', $usage['categories']['valuation']['cost_usd'], 0.0002);
+checkClose('total général · coût', $usage['total']['cost_usd'], 0.001);
+check('total général · requêtes', $usage['total']['requests'], 3);
+check('deux catégories exposées', array_keys($usage['categories']), ['recognition', 'valuation']);
+
+Config::load($originalConfig);
+foreach (glob($sandbox . '/*') ?: [] as $entry) {
+    if (is_file($entry)) {
+        @unlink($entry);
+    }
+}
+foreach (glob($sandbox . '/backups/*') ?: [] as $entry) {
+    @unlink($entry);
+}
+@rmdir($sandbox . '/backups');
+@rmdir($sandbox);
+
+$crafted = Usage::summarize([
+    ['category' => 'valuation', 'at' => '2026-01-01T10:00:00+00:00', 'requests' => 1, 'cost_usd' => 0.5],
+    ['category' => 'valuation', 'at' => '2026-01-02T10:00:00+00:00', 'requests' => 1, 'cost_usd' => 0.25],
+    ['category' => 'recognition', 'at' => '2026-01-03T10:00:00+00:00', 'requests' => 1, 'cost_usd' => 0.1],
+    ['category' => 'inconnue', 'requests' => 5, 'cost_usd' => 10],
+]);
+checkClose('dernier coût de la catégorie', $crafted['categories']['valuation']['last_cost_usd'], 0.25);
+check('dernière date de la catégorie', $crafted['categories']['recognition']['last_at'], '2026-01-03T10:00:00+00:00');
+check('catégorie inconnue ignorée', $crafted['total']['requests'], 3);
+checkClose('catégorie inconnue · coût ignoré', $crafted['total']['cost_usd'], 0.85);
+check('journal vide · zéros', Usage::summarize([])['total']['cost_usd'], 0.0);
 
 // --- Bilan ----------------------------------------------------------------
 

@@ -240,7 +240,7 @@ main {
 
 .grid {
     display: grid;
-    grid-template-columns: repeat(2, 1fr);
+    grid-template-columns: repeat(auto-fill, minmax(min(var(--cover-size, 150px), 100%), 1fr));
     gap: 18px 14px;
 }
 
@@ -309,6 +309,71 @@ main {
 .album .year {
     font-size: .8rem;
     color: var(--muted);
+}
+
+.album .owner {
+    font-size: .75rem;
+    color: var(--muted);
+    line-height: 1.2;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.album .value {
+    font-size: .75rem;
+    font-weight: 600;
+    color: var(--accent);
+    line-height: 1.2;
+}
+
+.album .tick {
+    position: absolute;
+    top: 6px;
+    left: 6px;
+    width: 22px;
+    height: 22px;
+    border-radius: 50%;
+    border: 1.5px solid rgba(255, 255, 255, .9);
+    background: rgba(0, 0, 0, .28);
+    color: #fff;
+    font-size: .75rem;
+    line-height: 19px;
+    text-align: center;
+    display: none;
+}
+
+body.is-selecting .album .tick {
+    display: block;
+}
+
+.album.is-selected .cover {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+}
+
+.album.is-selected .tick {
+    background: var(--accent);
+    border-color: var(--accent);
+}
+
+.album.is-selected .tick::after {
+    content: "\2713";
+}
+
+/* Pochettes réduites : libellés plus compacts, mais toujours lisibles */
+.grid[data-dense="1"] .album .artist {
+    font-size: .8rem;
+}
+
+.grid[data-dense="1"] .album .title,
+.grid[data-dense="1"] .album .owner,
+.grid[data-dense="1"] .album .value {
+    font-size: .7rem;
+}
+
+.grid[data-dense="1"] .album .title {
+    -webkit-line-clamp: 1;
 }
 
 /* Vue liste */
@@ -414,6 +479,15 @@ main {
     font-weight: 600;
     letter-spacing: -.015em;
     margin-top: 14px;
+}
+
+.sheet h3.section {
+    margin: 24px 0 8px;
+    font-size: .72rem;
+    font-weight: 600;
+    letter-spacing: .06em;
+    text-transform: uppercase;
+    color: var(--muted);
 }
 
 .sheet .album-artist {
@@ -636,4 +710,194 @@ textarea {
 
 .login button {
     margin-top: 6px;
+}
+
+/* --- Outils : propriétaire, taille des pochettes, sélection ---------------- */
+
+.tools {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-top: 8px;
+}
+
+.tools .size {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex: 1;
+    min-width: 0;
+    color: var(--muted);
+}
+
+.tools .size svg {
+    width: 16px;
+    height: 16px;
+    flex: none;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 1.6;
+}
+
+.tools .size input[type="range"] {
+    flex: 1;
+    min-width: 56px;
+    height: 28px;
+    margin: 0;
+    accent-color: var(--accent);
+}
+
+#filter-owner {
+    width: auto;
+    max-width: 42%;
+    min-height: 34px;
+    margin: 0;
+    padding: 0 8px;
+    font-size: .85rem;
+    border-radius: 999px;
+}
+
+.chip {
+    min-height: 34px;
+    padding: 0 12px;
+    border-radius: 999px;
+    color: var(--muted);
+    font-size: .85rem;
+    white-space: nowrap;
+}
+
+.chip[aria-pressed="true"] {
+    background: var(--accent-soft);
+    color: var(--accent);
+    font-weight: 600;
+}
+
+.sorts .dir {
+    font-size: .8em;
+}
+
+/* Synthèse de la collection filtrée : calcul local, aucun appel réseau */
+.summary {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 2px 10px;
+    margin: 10px 0 0;
+    font-size: .85rem;
+    color: var(--muted);
+}
+
+.summary[hidden] {
+    display: none;
+}
+
+.summary strong {
+    color: var(--text);
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+}
+
+.summary .partial {
+    font-size: .95em;
+}
+
+/* Barre d'actions de la sélection */
+.selection {
+    position: fixed;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    z-index: 15;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 10px 16px calc(10px + env(safe-area-inset-bottom));
+    background: var(--surface);
+    border-top: 1px solid var(--line);
+}
+
+.selection[hidden] {
+    display: none;
+}
+
+.selection-info {
+    flex: 1;
+    min-width: 0;
+    display: grid;
+    gap: 2px;
+}
+
+.selection-info strong {
+    font-size: .9rem;
+}
+
+.selection-info span {
+    font-size: .78rem;
+    color: var(--muted);
+}
+
+.selection .ghost {
+    min-height: 38px;
+    padding: 0 12px;
+    font-size: .85rem;
+    white-space: nowrap;
+}
+
+body.has-selection main {
+    padding-bottom: calc(104px + env(safe-area-inset-bottom));
+}
+
+/* Menu */
+.menu {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: grid;
+}
+
+.menu li + li {
+    border-top: 1px solid var(--line);
+}
+
+.menu button,
+.menu a {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    width: 100%;
+    min-height: 48px;
+    padding: 0;
+    color: var(--text);
+    font-size: .95rem;
+    text-align: left;
+    text-decoration: none;
+}
+
+.menu button[disabled] {
+    color: var(--muted);
+    opacity: .55;
+}
+
+.menu .danger {
+    color: var(--danger);
+}
+
+.menu .hint {
+    margin-left: auto;
+    color: var(--muted);
+    font-size: .8rem;
+}
+
+label.check {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    color: var(--text);
+    font-size: .9rem;
+}
+
+label.check input {
+    width: auto;
+    min-height: 0;
+    margin: 0;
 }
