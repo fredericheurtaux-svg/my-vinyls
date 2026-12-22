@@ -1017,3 +1017,84 @@ label.check input {
     min-height: 0;
     margin: 0;
 }
+
+/* --- Recadrage de la pochette -------------------------------------------- */
+
+.sheet.crop {
+    max-width: 620px;
+}
+
+.sheet.crop .sheet-body {
+    display: grid;
+    gap: 12px;
+}
+
+.crop-stage {
+    position: relative;
+    width: 100%;
+    height: min(54vh, 440px);
+    background: #171512;
+    border-radius: var(--radius);
+    overflow: hidden;
+    touch-action: none;
+    user-select: none;
+    -webkit-user-select: none;
+}
+
+.crop-view {
+    display: block;
+    width: 100%;
+    height: 100%;
+    touch-action: none;
+    cursor: grab;
+}
+
+.crop-view:active {
+    cursor: grabbing;
+}
+
+.crop-loupe {
+    position: absolute;
+    width: 108px;
+    height: 108px;
+    border: 2px solid var(--accent);
+    border-radius: 50%;
+    background: #171512;
+    pointer-events: none;
+    box-shadow: 0 6px 18px rgba(0, 0, 0, .35);
+}
+
+.crop-foot {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+}
+
+.crop-thumb {
+    flex: none;
+    width: 56px;
+    height: 56px;
+    border-radius: var(--radius);
+    background: var(--bg);
+    border: 1px solid var(--line);
+}
+
+.crop-hint {
+    color: var(--muted);
+    font-size: .85rem;
+}
+
+.sheet.crop .actions {
+    margin-top: 0;
+}
+
+.sheet.crop .actions .ghost {
+    min-width: 0;
+    flex: 0 1 auto;
+}
+
+@media (min-width: 620px) {
+    .crop-stage {
+        height: min(52vh, 480px);
+    }
+}

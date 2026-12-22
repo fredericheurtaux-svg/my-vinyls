@@ -25,6 +25,7 @@ use Vinyle\View;
             'total' => $counters['total'],
         ], JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE) ?>;
     </script>
+    <script src="<?= View::escape(View::asset('assets/crop.js')) ?>" defer></script>
     <script src="<?= View::escape(View::asset('assets/app.js')) ?>" defer></script>
 </head>
 <body>

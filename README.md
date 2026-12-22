@@ -100,6 +100,7 @@ Règles tenues :
 | --- | --- |
 | `index.php` | contrôleur frontal : authentification, CSRF, routes |
 | `assets/{styles.css,app.js}` | interface (JS natif, collection en mémoire) |
+| `assets/crop.js` | recadrage de pochette à la prise de photo (JS natif + Canvas) |
 | `app/Api.php` | points d'entrée JSON |
 | `app/Collection.php` | modèle album, CRUD, doublons, export |
 | `app/Store.php` | verrou lecture-modification-écriture, remplacement atomique, sauvegarde |
@@ -285,6 +286,30 @@ restauration du dernier état valide si le JSON est corrompu.
 - doublons signalés par comparaison des artistes et titres normalisés (accents,
   casse, ponctuation, article initial).
 
+## Recadrage des pochettes
+
+À la prise de photo — et pour une photo unique choisie dans la galerie — un
+cadrage façon scanner s'intercale avant l'envoi à la reconnaissance. Tout est
+local, en JavaScript natif et Canvas, sans bibliothèque externe ni service tiers.
+
+- **Détection** des quatre coins sur une réduction à 420 px de côté (gradient,
+  transformée de Hough, quadrilatère le mieux soutenu) : 13 à 36 ms sur une
+  image 1200×900, 209 à 271 ms sur une photo de téléphone 3000×3000.
+- **Correction de perspective** par homographie calculée sur la photo d'origine,
+  rendu carré de 400 à 1200 px (JPEG qualité 0,9), sans filtre documentaire.
+- **Ajustement tactile** : contour en surimpression, zone hors pochette
+  assombrie, quatre poignées déplaçables (rayon 26 px), loupe ×3 au-dessus du
+  doigt, aperçu carré en direct.
+- **Actions** : *Reprendre*, *Sans recadrage*, *Valider* ; fermeture par Échap,
+  croix ou clic à l'extérieur. En cas d'échec de la détection, un cadre manuel
+  est proposé.
+- **Frugalité** : aucune analyse du flux vidéo (photo ponctuelle par l'appareil
+  natif), image de détection réduite, rendu final calculé à la validation,
+  canvas, images et URL temporaires libérés à la fermeture.
+- **Intégration** : l'image recadrée remplace simplement la photo dans le flux
+  d'import existant (compression serveur, identification, pochette et miniature
+  WebP). En sélection multiple, les photos sont envoyées sans recadrage.
+
 ## Interface
 
 Page d'accueil = la collection : recherche instantanée, tri (artiste, titre,
@@ -367,4 +392,9 @@ proxy qui empêche tout accès direct aux fichiers stockés.
   sur la saisie manuelle, qui reste toujours possible.
 - la valorisation ne s'appuie que sur l'artiste, le titre et l'année : le
   pressage et l'état du disque ne sont pas connus, la fourchette reste
-  indicative et ne distingue pas les éditions rares.
+  indicative et ne distingue pas les éditions rares ;
+- le recadrage automatique peut échouer sur un fond uniforme ou une pochette
+  très inclinée : le cadre manuel prend alors le relais. La détection n'utilise
+  qu'une image réduite à 420 px, ce qui la rend rapide mais moins précise sur
+  les contours flous ; l'image recadrée est plafonnée à 1200 px comme les
+  pochettes.

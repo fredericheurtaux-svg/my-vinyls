@@ -213,6 +213,11 @@ Tous les liens, redirections et URL d'images en tiennent compte.
    puis `var/data/discography-cache.json`. Le quota d'un appel par seconde rend
    la première requête lente (5 à 10 s sur une discographie volumineuse) ; les
    suivantes sont servies par le cache.
+9. *Ajouter des vinyles* → *Prendre une photo* (ou une photo unique de la
+   galerie) : l'écran **Cadrer la pochette** s'ouvre avec le contour détecté, la
+   loupe et l'aperçu carré ; *Sans recadrage* transmet la photo d'origine. Rien
+   n'est à configurer côté serveur : `assets/crop.js` est un fichier statique
+   chargé comme `app.js`, sans bibliothèque ni appel externe.
 
 En cas de page blanche : consulter `var/logs/app.log` et `var/logs/php.log` (les
 erreurs ne sont jamais affichées en production), puis passer `'debug' => true`
@@ -231,7 +236,11 @@ valorisation (`market`) ni la discographie (`musicbrainz_id`) : les albums
 existants restent lisibles, les champs manquants sont simplement vides. Fichiers
 concernés par ces évolutions : `app/{Collection,Valuation,Api,Prompts}.php`,
 `app/Ai/{Estimator,DeepSeek,Mock,Factory}.php`, `app/{Discography,DiscographySource,MusicBrainz,DiscographyError,Cache}.php`,
-`index.php`, `app/Views/app.php`, `assets/{app.js,styles.css}`.
+`index.php`, `app/Views/app.php`, `assets/{app.js,styles.css}`. Le recadrage
+des pochettes est purement frontal : `assets/crop.js` (nouveau fichier), son
+bloc CSS dans `assets/styles.css`, `<script>` dans `app/Views/app.php` et
+l'intégration dans `assets/app.js`. Aucune modification de `.htaccess`, de PHP
+métier ni de configuration n'est nécessaire.
 
 Le cache de discographie (`var/data/discography-cache.json`) est un simple
 fichier jetable : le supprimer ne coûte qu'un nouvel appel MusicBrainz. Si le

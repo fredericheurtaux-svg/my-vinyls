@@ -832,8 +832,18 @@
 
     const importer = $('#importer');
     const queue = new Map();
+    const previews = new Set();
     let progress = { total: 0, done: 0 };
     let uploadFailures = 0;
+
+    function releasePreviews() {
+        previews.forEach((entry) => {
+            if (!entry.dataset.preview) return;
+            URL.revokeObjectURL(entry.dataset.preview);
+            delete entry.dataset.preview;
+        });
+        previews.clear();
+    }
 
     function importerMarkup() {
         const isMock = state.meta && state.meta.provider === 'mock';
@@ -877,6 +887,7 @@
 
     function openImporter(importId) {
         state.importId = importId;
+        releasePreviews();
         queue.clear();
         progress = { total: 0, done: 0 };
         uploadFailures = 0;
@@ -884,6 +895,7 @@
         if (!importer.open) importer.showModal();
 
         importer.querySelector('[data-close]').addEventListener('click', () => {
+            releasePreviews();
             importer.close();
             loadCollection().catch(() => {});
         });
@@ -897,6 +909,8 @@
         const url = URL.createObjectURL(file);
         const entry = document.createElement('li');
         entry.dataset.album = albumId || '';
+        entry.dataset.preview = url;
+        previews.add(entry);
         entry.innerHTML = `
             <img src="${url}" alt="">
             <span class="label">
@@ -939,7 +953,16 @@
             return;
         }
         if (album) {
-            entry.querySelector('img').src = coverUrl(album, 'thumb') || entry.querySelector('img').src;
+            const img = entry.querySelector('img');
+            const cover = coverUrl(album, 'thumb');
+            if (cover) {
+                if (entry.dataset.preview) {
+                    URL.revokeObjectURL(entry.dataset.preview);
+                    delete entry.dataset.preview;
+                    previews.delete(entry);
+                }
+                img.src = cover;
+            }
             detail.textContent = [album.artist, album.album, album.year].filter(Boolean).join(' · ') || 'À compléter';
             status.textContent = 'à valider';
         }
@@ -947,6 +970,30 @@
             warn.hidden = false;
             warn.textContent = `Déjà dans la collection : ${item.duplicate_of.artist} — ${item.duplicate_of.album}`;
         }
+    }
+
+    async function prepareFiles(files, fromCamera) {
+        const cropper = window.VinyleCrop;
+        // Le recadrage n'est proposé qu'à la prise de vue ou pour une photo unique choisie.
+        if (!cropper || files.length === 0 || (!fromCamera && files.length > 1)) return files;
+
+        const prepared = [];
+        for (const file of files) {
+            let outcome;
+            try {
+                outcome = await cropper.open(file);
+            } catch (error) {
+                console.error(error);
+                outcome = { action: 'original', file };
+            }
+            if (outcome.action === 'cancel') continue;
+            if (outcome.action === 'retake') {
+                $(fromCamera ? '#file-camera' : '#file-picker').click();
+                return null;
+            }
+            prepared.push(outcome.action === 'crop' && outcome.file ? outcome.file : file);
+        }
+        return prepared;
     }
 
     async function handleFiles(fileList) {
@@ -1564,7 +1611,8 @@
                 // Copier la sélection avant de vider l'input : le FileList est vidé avec lui.
                 const files = Array.from(event.target.files || []);
                 event.target.value = '';
-                await handleFiles(files);
+                const prepared = await prepareFiles(files, selector === '#file-camera');
+                if (prepared) await handleFiles(prepared);
             });
         });
 
