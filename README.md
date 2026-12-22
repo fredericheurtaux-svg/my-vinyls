@@ -292,9 +292,13 @@ restauration du dernier état valide si le JSON est corrompu.
 cadrage façon scanner s'intercale avant l'envoi à la reconnaissance. Tout est
 local, en JavaScript natif et Canvas, sans bibliothèque externe ni service tiers.
 
-- **Détection** des quatre coins sur une réduction à 420 px de côté (gradient,
-  transformée de Hough, quadrilatère le mieux soutenu) : 13 à 36 ms sur une
-  image 1200×900, 209 à 271 ms sur une photo de téléphone 3000×3000.
+- **Détection** des quatre coins sur une réduction à 420 px de côté, en deux
+  passes : segmentation par **contraste** avec le fond (couleurs des bords,
+  remplissage du fond bloqué par les gradients, plus grande composante,
+  enveloppe convexe puis affinage des côtés), complétée par la transformée de
+  Hough lorsque le contour obtenu paraît trop petit ; le quadrilatère le mieux
+  soutenu est retenu. Coût : 13 à 36 ms sur une image 1200×900, 165 à 384 ms sur
+  une photo de téléphone 3000×3000.
 - **Correction de perspective** par homographie calculée sur la photo d'origine,
   rendu carré de 400 à 1200 px (JPEG qualité 0,9), sans filtre documentaire.
 - **Ajustement tactile** : contour en surimpression, zone hors pochette
@@ -393,8 +397,9 @@ proxy qui empêche tout accès direct aux fichiers stockés.
 - la valorisation ne s'appuie que sur l'artiste, le titre et l'année : le
   pressage et l'état du disque ne sont pas connus, la fourchette reste
   indicative et ne distingue pas les éditions rares ;
-- le recadrage automatique peut échouer sur un fond uniforme ou une pochette
-  très inclinée : le cadre manuel prend alors le relais. La détection n'utilise
-  qu'une image réduite à 420 px, ce qui la rend rapide mais moins précise sur
-  les contours flous ; l'image recadrée est plafonnée à 1200 px comme les
-  pochettes.
+- le recadrage automatique peut échouer ou dériver : une photo prise sur un fond
+  qui a la même couleur que la pochette, une scène chargée sans contour net ou
+  une pochette très inclinée ne permettent pas de détecter un quadrilatère
+  fiable. Le cadre manuel prend alors le relais. La détection n'utilise qu'une
+  image réduite à 420 px, ce qui la rend rapide mais moins précise sur les
+  contours flous ; l'image recadrée est plafonnée à 1200 px comme les pochettes.

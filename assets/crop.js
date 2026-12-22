@@ -43,6 +43,16 @@
         weighted: false,
         weightScale: 0.02,
         sideRadius: 1,
+        contrast: true,             // détection du contour pochette / fond
+        contrastBand: 0.02,         // épaisseur relative de l'échantillon de bord
+        contrastColors: 3,          // couleurs de fond modélisées
+        contrastCoverage: 0.85,     // part du bord couverte par le modèle
+        contrastFloor: 12,          // seuil minimal de distance couleur (0–441)
+        contrastCap: 72,            // seuil maximal
+        contrastMin: 8,             // contraste moyen minimal sur les côtés mesurés
+        contrastSides: 2,           // nombre minimal de côtés mesurables
+        contrastFullFrame: 0.975,   // part de l'image au-delà de laquelle le cadre est plein
+        contrastEdge: 16,           // gradient (0–255) bloquant le remplissage du fond
     };
     let override = null;            // réglages de test
 
@@ -380,6 +390,495 @@
         }));
     }
 
+    // --- Détection par contraste ---------------------------------------------
+
+    const CONTRAST_MAX_DIST = Math.sqrt(3) * 255;
+
+    /** Modélise la ou les couleurs dominantes du bord de l'image (le fond). */
+    function borderBackgrounds(pixels, width, height, cfg) {
+        const band = Math.max(2, Math.round(Math.min(width, height) * cfg.contrastBand));
+        const counts = new Uint32Array(32768);
+        const sumR = new Float64Array(32768);
+        const sumG = new Float64Array(32768);
+        const sumB = new Float64Array(32768);
+        let samples = 0;
+        for (let y = 0; y < height; y++) {
+            const top = y < band;
+            const bottom = y >= height - band;
+            for (let x = 0; x < width; x++) {
+                if (!(top || bottom || x < band || x >= width - band)) continue;
+                const p = (y * width + x) * 4;
+                const r = pixels[p];
+                const g = pixels[p + 1];
+                const b = pixels[p + 2];
+                const key = ((r >> 3) << 10) | ((g >> 3) << 5) | (b >> 3);
+                counts[key] += 1;
+                sumR[key] += r;
+                sumG[key] += g;
+                sumB[key] += b;
+                samples += 1;
+            }
+        }
+        if (!samples) return [];
+        const keys = [];
+        for (let key = 0; key < 32768; key++) if (counts[key]) keys.push(key);
+        keys.sort((a, b) => counts[b] - counts[a]);
+        const colors = [];
+        let covered = 0;
+        for (const key of keys) {
+            if (colors.length >= cfg.contrastColors || covered >= cfg.contrastCoverage) break;
+            const share = counts[key] / samples;
+            if (colors.length && share < 0.01) break;
+            colors.push([sumR[key] / counts[key], sumG[key] / counts[key], sumB[key] / counts[key]]);
+            covered += share;
+        }
+        return colors;
+    }
+
+    /** Distance de chaque pixel à la couleur de fond la plus proche (0–441). */
+    function distanceMap(pixels, total, backgrounds) {
+        const distances = new Float32Array(total);
+        const colors = backgrounds.length ? backgrounds : [[255, 255, 255]];
+        for (let i = 0, p = 0; i < total; i++, p += 4) {
+            const r = pixels[p];
+            const g = pixels[p + 1];
+            const b = pixels[p + 2];
+            let best = Infinity;
+            for (let c = 0; c < colors.length; c++) {
+                const dr = r - colors[c][0];
+                const dg = g - colors[c][1];
+                const db = b - colors[c][2];
+                const d2 = dr * dr + dg * dg + db * db;
+                if (d2 < best) best = d2;
+            }
+            distances[i] = Math.sqrt(best);
+        }
+        return distances;
+    }
+
+    /** Ampleur du gradient (luminance, 0–255) en chaque pixel. */
+    function gradientMap(pixels, width, height) {
+        const total = width * height;
+        const luma = new Float32Array(total);
+        for (let i = 0, p = 0; i < total; i++, p += 4) {
+            luma[i] = 0.299 * pixels[p] + 0.587 * pixels[p + 1] + 0.114 * pixels[p + 2];
+        }
+        const grad = new Float32Array(total);
+        for (let y = 1; y < height - 1; y++) {
+            const row = y * width;
+            for (let x = 1; x < width - 1; x++) {
+                const i = row + x;
+                const gx = luma[i - width + 1] + 2 * luma[i + 1] + luma[i + width + 1]
+                    - luma[i - width - 1] - 2 * luma[i - 1] - luma[i + width - 1];
+                const gy = luma[i + width - 1] + 2 * luma[i + width] + luma[i + width + 1]
+                    - luma[i - width - 1] - 2 * luma[i - width] - luma[i - width + 1];
+                grad[i] = Math.sqrt(gx * gx + gy * gy) / 4;
+            }
+        }
+        return grad;
+    }
+
+    /** Seuil de séparation fond / pochette par la méthode d'Otsu. */
+    function otsuThreshold(distances, maxDistance) {
+        const bins = 128;
+        const hist = new Float64Array(bins);
+        let total = 0;
+        for (let i = 0; i < distances.length; i++) {
+            const k = Math.min(bins - 1, Math.floor((distances[i] / maxDistance) * bins));
+            hist[k] += 1;
+            total += 1;
+        }
+        let sumAll = 0;
+        for (let k = 0; k < bins; k++) sumAll += hist[k] * k;
+        let weightLeft = 0;
+        let sumLeft = 0;
+        let best = -1;
+        let cut = 0;
+        for (let k = 0; k < bins; k++) {
+            weightLeft += hist[k];
+            sumLeft += hist[k] * k;
+            if (weightLeft <= 0) continue;
+            const weightRight = total - weightLeft;
+            if (weightRight <= 0) break;
+            const mLeft = sumLeft / weightLeft;
+            const mRight = (sumAll - sumLeft) / weightRight;
+            const between = weightLeft * weightRight * (mLeft - mRight) * (mLeft - mRight);
+            if (between > best) { best = between; cut = k; }
+        }
+        return ((cut + 1) / bins) * maxDistance;
+    }
+
+    function convexHull(points) {
+        if (points.length < 3) return points.slice();
+        const sorted = points.slice().sort((a, b) => a.x - b.x || a.y - b.y);
+        const cross = (o, a, b) => (a.x - o.x) * (b.y - o.y) - (a.y - o.y) * (b.x - o.x);
+        const lower = [];
+        for (const p of sorted) {
+            while (lower.length >= 2 && cross(lower[lower.length - 2], lower[lower.length - 1], p) <= 0) lower.pop();
+            lower.push(p);
+        }
+        const upper = [];
+        for (let i = sorted.length - 1; i >= 0; i--) {
+            const p = sorted[i];
+            while (upper.length >= 2 && cross(upper[upper.length - 2], upper[upper.length - 1], p) <= 0) upper.pop();
+            upper.push(p);
+        }
+        lower.pop();
+        upper.pop();
+        return lower.concat(upper);
+    }
+
+    /** Quadrilatère initial : rectangle d'aire minimale englobant l'enveloppe. */
+    function minAreaQuad(hull) {
+        if (hull.length === 4) {
+            const ordered = orderQuad(hull);
+            if (ordered) return ordered;
+        }
+        let best = null;
+        for (let i = 0; i < hull.length; i++) {
+            const a = hull[i];
+            const b = hull[(i + 1) % hull.length];
+            const ex = b.x - a.x;
+            const ey = b.y - a.y;
+            const len = Math.hypot(ex, ey);
+            if (len < 1e-6) continue;
+            const ux = ex / len;
+            const uy = ey / len;
+            const vx = -uy;
+            const vy = ux;
+            let minU = Infinity;
+            let maxU = -Infinity;
+            let minV = Infinity;
+            let maxV = -Infinity;
+            for (const p of hull) {
+                const u = p.x * ux + p.y * uy;
+                const v = p.x * vx + p.y * vy;
+                if (u < minU) minU = u;
+                if (u > maxU) maxU = u;
+                if (v < minV) minV = v;
+                if (v > maxV) maxV = v;
+            }
+            const area = (maxU - minU) * (maxV - minV);
+            if (!best || area < best.area) best = { area, ux, uy, vx, vy, minU, maxU, minV, maxV };
+        }
+        if (!best) return null;
+        const point = (u, v) => ({ x: u * best.ux + v * best.vx, y: u * best.uy + v * best.vy });
+        return orderQuad([
+            point(best.minU, best.minV),
+            point(best.maxU, best.minV),
+            point(best.maxU, best.maxV),
+            point(best.minU, best.maxV),
+        ]);
+    }
+
+    /** Ajustement d'une droite par moindres carrés (ACP) sur des points. */
+    function fitLine(points, odx, ody) {
+        if (points.length < 6) return null;
+        const fit = (pts) => {
+            let sx = 0;
+            let sy = 0;
+            for (const p of pts) { sx += p.x; sy += p.y; }
+            const cx = sx / pts.length;
+            const cy = sy / pts.length;
+            let xx = 0;
+            let xy = 0;
+            let yy = 0;
+            for (const p of pts) {
+                const dx = p.x - cx;
+                const dy = p.y - cy;
+                xx += dx * dx;
+                xy += dx * dy;
+                yy += dy * dy;
+            }
+            if (xx + yy < 1e-6) return null;
+            const angle = 0.5 * Math.atan2(2 * xy, xx - yy);
+            let dx = Math.cos(angle);
+            let dy = Math.sin(angle);
+            if (dx * odx + dy * ody < 0) { dx = -dx; dy = -dy; }
+            return { px: cx, py: cy, dx, dy };
+        };
+        let line = fit(points);
+        if (!line) return null;
+        // Écarte les points aberrants (coins arrondis, ombres, reflets).
+        const residuals = points.map((p) => Math.abs(-(p.x - line.px) * line.dy + (p.y - line.py) * line.dx));
+        const sorted = residuals.slice().sort((a, b) => a - b);
+        const limit = Math.max(1.2, sorted[Math.floor(sorted.length * 0.7)] * 2);
+        const kept = points.filter((p, i) => residuals[i] <= limit);
+        if (kept.length >= 6) line = fit(kept) || line;
+        return line;
+    }
+
+    /** Recalcule les quatre côtés à partir des points de contour, par itérations. */
+    function refineQuad(quad, boundary, width, height) {
+        const diag = Math.hypot(width, height);
+        let current = quad;
+        for (let pass = 0; pass < 2; pass++) {
+            const buckets = [[], [], [], []];
+            for (const p of boundary) {
+                let bestSide = -1;
+                let bestDist = Infinity;
+                for (let i = 0; i < 4; i++) {
+                    const a = current[i];
+                    const b = current[(i + 1) % 4];
+                    const ex = b.x - a.x;
+                    const ey = b.y - a.y;
+                    const len = Math.hypot(ex, ey);
+                    if (len < 1e-6) continue;
+                    const dx = ex / len;
+                    const dy = ey / len;
+                    const t = ((p.x - a.x) * dx + (p.y - a.y) * dy) / len;
+                    if (t < 0.08 || t > 0.92) continue;
+                    const d = Math.abs((p.x - a.x) * -dy + (p.y - a.y) * dx);
+                    if (d < bestDist) { bestDist = d; bestSide = i; }
+                }
+                if (bestSide < 0) continue;
+                const a = current[bestSide];
+                const b = current[(bestSide + 1) % 4];
+                const len = Math.hypot(b.x - a.x, b.y - a.y) || 1;
+                if (bestDist > Math.max(3, len * 0.12)) continue;
+                buckets[bestSide].push(p);
+            }
+            const lines = [];
+            for (let i = 0; i < 4; i++) {
+                const a = current[i];
+                const b = current[(i + 1) % 4];
+                const len = Math.hypot(b.x - a.x, b.y - a.y) || 1;
+                const line = fitLine(buckets[i], (b.x - a.x) / len, (b.y - a.y) / len);
+                lines.push(line || { px: a.x, py: a.y, dx: (b.x - a.x) / len, dy: (b.y - a.y) / len });
+            }
+            const corners = [];
+            for (let i = 0; i < 4; i++) {
+                const l1 = lines[(i + 3) % 4];
+                const l2 = lines[i];
+                const det = l1.dx * l2.dy - l1.dy * l2.dx;
+                if (Math.abs(det) < 0.2) { corners.push(current[i]); continue; }
+                const t = ((l2.px - l1.px) * l2.dy - (l2.py - l1.py) * l2.dx) / det;
+                const x = l1.px + t * l1.dx;
+                const y = l1.py + t * l1.dy;
+                if (Math.hypot(x - current[i].x, y - current[i].y) > diag * 0.25) corners.push(current[i]);
+                else corners.push({ x, y });
+            }
+            const next = orderQuad(corners);
+            if (!next) break;
+            current = next;
+        }
+        return current;
+    }
+
+    /** Contraste moyen entre l'intérieur et l'extérieur de chaque côté du quad. */
+    function contrastStrength(quad, pixels, width, height) {
+        const cx = (quad[0].x + quad[1].x + quad[2].x + quad[3].x) / 4;
+        const cy = (quad[0].y + quad[1].y + quad[2].y + quad[3].y) / 4;
+        const offset = Math.max(2, Math.round(Math.min(width, height) * 0.006));
+        let sides = 0;
+        let total = 0;
+        for (let i = 0; i < 4; i++) {
+            const a = quad[i];
+            const b = quad[(i + 1) % 4];
+            const ex = b.x - a.x;
+            const ey = b.y - a.y;
+            const len = Math.hypot(ex, ey);
+            if (len < 6) continue;
+            const tx = ex / len;
+            const ty = ey / len;
+            const nx = -ty;
+            const ny = tx;
+            const inward = (cx - a.x) * nx + (cy - a.y) * ny >= 0 ? 1 : -1;
+            let sum = 0;
+            let count = 0;
+            for (let s = 0; s < 9; s++) {
+                const t = 0.15 + (s * 0.7) / 8;
+                const mx = a.x + ex * t;
+                const my = a.y + ey * t;
+                const ix = Math.round(mx + nx * inward * offset);
+                const iy = Math.round(my + ny * inward * offset);
+                const ox = Math.round(mx - nx * inward * (offset + 1));
+                const oy = Math.round(my - ny * inward * (offset + 1));
+                if (ix < 0 || iy < 0 || ix >= width || iy >= height) continue;
+                if (ox < 0 || oy < 0 || ox >= width || oy >= height) continue;
+                const pi = (iy * width + ix) * 4;
+                const po = (oy * width + ox) * 4;
+                const dr = pixels[pi] - pixels[po];
+                const dg = pixels[pi + 1] - pixels[po + 1];
+                const db = pixels[pi + 2] - pixels[po + 2];
+                sum += Math.sqrt(dr * dr + dg * dg + db * db);
+                count += 1;
+            }
+            if (count >= 4) {
+                sides += 1;
+                total += sum / count;
+            }
+        }
+        return sides ? { sides, strength: total / sides } : { sides: 0, strength: 0 };
+    }
+
+    function validContrastQuad(quad, cfg, width, height) {
+        const area = polygonArea(quad);
+        if (area < width * height * cfg.minAreaRatio || area > width * height * 1.005) return false;
+        const minEdge = Math.hypot(width, height) * cfg.minEdgeRatio;
+        for (let i = 0; i < 4; i++) {
+            const prev = quad[(i + 3) % 4];
+            const next = quad[(i + 1) % 4];
+            const angle = cornerAngle(prev, quad[i], next);
+            if (angle < cfg.minAngle || angle > cfg.maxAngle) return false;
+            if (dist(quad[i], next) < minEdge) return false;
+        }
+        return true;
+    }
+
+    /**
+     * Détecte la pochette comme la plus grande zone contrastant avec le fond :
+     * modèle de couleurs du bord, seuil d'Otsu, remplissage depuis les bords,
+     * plus grande composante connexe, enveloppe convexe puis ajustement des côtés.
+     */
+    function findContrastQuad(pixels, width, height, cfg, info) {
+        const total = width * height;
+        const backgrounds = borderBackgrounds(pixels, width, height, cfg);
+        const distances = distanceMap(pixels, total, backgrounds);
+        const gradients = gradientMap(pixels, width, height);
+        const otsu = otsuThreshold(distances, CONTRAST_MAX_DIST);
+        const threshold = clamp(otsu, cfg.contrastFloor, cfg.contrastCap);
+        const edge = cfg.contrastEdge;
+        const detail = {
+            backgrounds: backgrounds.map((c) => c.map(Math.round)),
+            threshold: +threshold.toFixed(1),
+            otsu: +otsu.toFixed(1),
+        };
+
+        // Remplissage du fond depuis les quatre bords de l'image.
+        const background = new Uint8Array(total);
+        const queue = new Int32Array(total);
+        let tail = 0;
+        // Le remplissage suit les couleurs du fond sans franchir un contour marqué.
+        const seed = (i) => {
+            if (!background[i] && distances[i] <= threshold && gradients[i] <= edge) {
+                background[i] = 1;
+                queue[tail++] = i;
+            }
+        };
+        for (let x = 0; x < width; x++) { seed(x); seed((height - 1) * width + x); }
+        for (let y = 0; y < height; y++) { seed(y * width); seed(y * width + width - 1); }
+        let head = 0;
+        while (head < tail) {
+            const i = queue[head++];
+            const x = i % width;
+            if (x > 0) seed(i - 1);
+            if (x < width - 1) seed(i + 1);
+            if (i >= width) seed(i - width);
+            if (i < total - width) seed(i + width);
+        }
+        detail.background = +(tail / total).toFixed(3);
+
+        // Plus grande composante connexe hors fond.
+        const labels = new Int32Array(total);
+        let component = 0;
+        let bestLabel = 0;
+        let bestArea = 0;
+        for (let start = 0; start < total; start++) {
+            if (background[start] || labels[start]) continue;
+            component += 1;
+            labels[start] = component;
+            let startHead = tail;
+            queue[tail++] = start;
+            let area = 0;
+            while (startHead < tail) {
+                const i = queue[startHead++];
+                area += 1;
+                const x = i % width;
+                if (x > 0) {
+                    const j = i - 1;
+                    if (!background[j] && !labels[j]) { labels[j] = component; queue[tail++] = j; }
+                }
+                if (x < width - 1) {
+                    const j = i + 1;
+                    if (!background[j] && !labels[j]) { labels[j] = component; queue[tail++] = j; }
+                }
+                if (i >= width) {
+                    const j = i - width;
+                    if (!background[j] && !labels[j]) { labels[j] = component; queue[tail++] = j; }
+                }
+                if (i < total - width) {
+                    const j = i + width;
+                    if (!background[j] && !labels[j]) { labels[j] = component; queue[tail++] = j; }
+                }
+            }
+            if (area > bestArea) { bestArea = area; bestLabel = component; }
+        }
+        const ratio = bestArea / total;
+        detail.component = +ratio.toFixed(3);
+        detail.components = component;
+
+        const full = () => {
+            const quad = [
+                { x: 0, y: 0 }, { x: width - 1, y: 0 }, { x: width - 1, y: height - 1 }, { x: 0, y: height - 1 },
+            ];
+            detail.reason = 'full';
+            detail.surface = 1;
+            detail.quad = quad.map((p) => [+(p.x / (width - 1)).toFixed(3), +(p.y / (height - 1)).toFixed(3)]);
+            if (info) Object.assign(info, detail);
+            return quad.map((p) => ({ x: p.x / (width - 1), y: p.y / (height - 1) }));
+        };
+        if (ratio >= cfg.contrastFullFrame) return full();
+        if (bestLabel === 0 || bestArea < width * height * cfg.minAreaRatio) {
+            detail.reason = 'component';
+            if (info) Object.assign(info, detail);
+            return null;
+        }
+
+        // Points de contour de la composante (pixels touchant le fond ou le bord).
+        const boundary = [];
+        for (let i = 0; i < total; i++) {
+            if (labels[i] !== bestLabel) continue;
+            const x = i % width;
+            const y = (i - x) / width;
+            const edge = x === 0 || y === 0 || x === width - 1 || y === height - 1
+                || background[i - 1] || background[i + 1] || background[i - width] || background[i + width];
+            if (edge) boundary.push({ x: x + 0.5, y: y + 0.5 });
+        }
+        const hull = convexHull(boundary);
+        detail.boundary = boundary.length;
+        detail.hull = hull.length;
+        const initial = minAreaQuad(hull);
+        if (!initial) {
+            detail.reason = 'hull';
+            if (info) Object.assign(info, detail);
+            return null;
+        }
+        const refined = refineQuad(initial, boundary, width, height);
+        const clamped = refined.map((p) => ({
+            x: clamp(p.x, 0, width - 1),
+            y: clamp(p.y, 0, height - 1),
+        }));
+        const ordered = orderQuad(clamped);
+        if (!ordered) {
+            detail.reason = 'order';
+            if (info) Object.assign(info, detail);
+            return null;
+        }
+        const surface = polygonArea(ordered) / total;
+        detail.surface = +surface.toFixed(3);
+        const measured = contrastStrength(ordered, pixels, width, height);
+        detail.sides = measured.sides;
+        detail.strength = +measured.strength.toFixed(1);
+        detail.quad = ordered.map((p) => [+(p.x / width).toFixed(3), +(p.y / height).toFixed(3)]);
+        if (!validContrastQuad(ordered, cfg, width, height)) {
+            detail.reason = 'shape';
+            if (info) Object.assign(info, detail);
+            return null;
+        }
+        if (measured.sides < cfg.contrastSides || measured.strength < cfg.contrastMin) {
+            detail.reason = 'contrast';
+            if (info) Object.assign(info, detail);
+            return null;
+        }
+        detail.reason = 'ok';
+        if (info) Object.assign(info, detail);
+        return ordered.map((p) => ({
+            x: clamp(p.x / width, 0, 1),
+            y: clamp(p.y / height, 0, 1),
+        }));
+    }
+
     // --- Perspective ---------------------------------------------------------
 
     /** Résout un système linéaire carré par élimination de Gauss (pivot partiel). */
@@ -569,8 +1068,32 @@
         try {
             const ctx = canvas.getContext('2d', { willReadFrequently: true });
             const frame = ctx.getImageData(0, 0, canvas.width, canvas.height);
-            return findQuad(frame.data, canvas.width, canvas.height, tuning, out);
-        } catch {
+            const contrastInfo = {};
+            const contrast = cfg.contrast
+                ? findContrastQuad(frame.data, canvas.width, canvas.height, cfg, contrastInfo)
+                : null;
+            if (out) out.contrast = contrastInfo;
+            if (contrast && contrastInfo.surface >= cfg.contrastFullFrame) {
+                if (out) out.method = 'contrast';
+                return contrast;
+            }
+            const hough = findQuad(frame.data, canvas.width, canvas.height, tuning, out);
+            if (contrast && hough) {
+                if (polygonArea(hough) > polygonArea(contrast) * 1.05) {
+                    if (out) out.method = 'hough';
+                    return hough;
+                }
+                if (out) out.method = 'contrast';
+                return contrast;
+            }
+            if (contrast) {
+                if (out) out.method = 'contrast';
+                return contrast;
+            }
+            if (out) out.method = 'hough';
+            return hough;
+        } catch (error) {
+            if (out) out.error = String((error && error.stack) || error);
             return null;
         } finally {
             canvas.width = 0;
