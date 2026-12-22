@@ -1310,34 +1310,31 @@
         const canvas = ui.loupe;
         const ctx = ui.loupeCtx;
         const size = canvas.width;                  // canvas interne (2× la taille CSS)
-        const zoom = s.scale * s.ratio * LOUPE_ZOOM;
+        const center = size / 2;
+        // Pixels du canvas de la loupe par pixel source : LOUPE_ZOOM fois
+        // l'échelle de l'image affichée à l'écran.
+        const zoom = s.scale * LOUPE_ZOOM * (size / LOUPE_SIZE) / s.ratio;
+        const sx = (point.x - s.ox) / s.scale;
+        const sy = (point.y - s.oy) / s.scale;
         ctx.setTransform(1, 0, 0, 1, 0, 0);
-        ctx.clearRect(0, 0, size, size);
         ctx.fillStyle = '#171512';
         ctx.fillRect(0, 0, size, size);
         ctx.imageSmoothingQuality = 'high';
-        ctx.save();
-        ctx.beginPath();
-        ctx.rect(0, 0, size, size);
-        ctx.clip();
-        ctx.translate(size / 2, size / 2);
-        ctx.scale(0.5, 0.5);
         ctx.drawImage(
             s.source,
-            s.ox - point.x * zoom, s.oy - point.y * zoom,
+            center - sx * zoom, center - sy * zoom,
             s.width * zoom, s.height * zoom,
         );
-        ctx.restore();
         ctx.strokeStyle = s.accent;
         ctx.lineWidth = 3;
         ctx.beginPath();
-        ctx.moveTo(size / 2 - 14, size / 2);
-        ctx.lineTo(size / 2 + 14, size / 2);
-        ctx.moveTo(size / 2, size / 2 - 14);
-        ctx.lineTo(size / 2, size / 2 + 14);
+        ctx.moveTo(center - 14, center);
+        ctx.lineTo(center + 14, center);
+        ctx.moveTo(center, center - 14);
+        ctx.lineTo(center, center + 14);
         ctx.stroke();
         ctx.beginPath();
-        ctx.arc(size / 2, size / 2, 12, 0, Math.PI * 2);
+        ctx.arc(center, center, 12, 0, Math.PI * 2);
         ctx.strokeStyle = 'rgba(255, 255, 255, .85)';
         ctx.lineWidth = 2;
         ctx.stroke();
