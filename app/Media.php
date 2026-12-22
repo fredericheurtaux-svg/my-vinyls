@@ -36,7 +36,7 @@ final class Media
         $base = Text::uuid();
 
         $original = $base . '.' . $extension;
-        $originalPath = Config::path('originals') . '/' . $original;
+        $originalPath = Context::path('media', 'originals') . '/' . $original;
         if (!move_uploaded_file($checked['path'], $originalPath)) {
             throw new \RuntimeException('Enregistrement de la photo impossible.');
         }
@@ -45,8 +45,8 @@ final class Media
         $coverName = $base . '.jpg';
 
         try {
-            Images::cover($originalPath, Config::path('covers') . '/' . $coverName);
-            $thumbExtension = Images::thumbnail($originalPath, Config::path('thumbs') . '/' . $base);
+            Images::cover($originalPath, Context::path('media', 'covers') . '/' . $coverName);
+            $thumbExtension = Images::thumbnail($originalPath, Context::path('media', 'thumbs') . '/' . $base);
         } catch (\Throwable $error) {
             @unlink($originalPath);
             throw $error;
@@ -71,7 +71,7 @@ final class Media
             if (!is_string($name) || $name === '' || !preg_match('/^[A-Za-z0-9._-]+$/', $name)) {
                 continue;
             }
-            $path = Config::path($kind) . '/' . $name;
+            $path = Context::path('media', $kind) . '/' . $name;
             if (is_file($path)) {
                 @unlink($path);
             }
@@ -86,7 +86,7 @@ final class Media
         if (!preg_match('/^[A-Za-z0-9._-]+$/', $name)) {
             return null;
         }
-        $path = Config::path($kind) . '/' . $name;
+        $path = Context::path('media', $kind) . '/' . $name;
 
         return is_file($path) ? $path : null;
     }
@@ -105,6 +105,8 @@ final class Media
 
         header('Content-Type: ' . $mime);
         header('Cache-Control: private, max-age=31536000, immutable');
+        header('Vary: Cookie');
+        header('X-Content-Type-Options: nosniff');
         header('ETag: ' . $etag);
         header('Last-Modified: ' . gmdate('D, d M Y H:i:s', (int) filemtime($path)) . ' GMT');
 

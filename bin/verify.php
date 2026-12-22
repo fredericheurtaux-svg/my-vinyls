@@ -4,13 +4,15 @@ declare(strict_types=1);
 
 /**
  * Vérification réelle du moteur de reconnaissance sur une photo.
- * Usage : php bin/verify.php [chemin/photo.jpg] [p512|p768|p1024|p1400]
+ * Usage : php bin/verify.php [chemin/photo.jpg] [p512|p768|p1024|p1400] [uuid-collection]
  */
 
 require __DIR__ . '/../app/bootstrap.php';
 
 use Vinyle\Ai\Factory;
+use Vinyle\Collections;
 use Vinyle\Config;
+use Vinyle\Context;
 use Vinyle\Images;
 use Vinyle\Presets;
 use Vinyle\Pricing;
@@ -20,8 +22,30 @@ $args = array_slice($argv, 1);
 $path = $args[0] ?? null;
 $resolution = $args[1] ?? (string) Config::get('recognition.default_resolution', 'p1024');
 
+// Collection ciblée : argument explicite, sinon l'unique collection existante.
+$collectionId = $args[2] ?? null;
+if ($collectionId === null) {
+    $collections = Collections::all();
+    if (count($collections) === 1) {
+        $collectionId = (string) ($collections[0]['id'] ?? '');
+    } elseif (count($collections) > 1) {
+        fwrite(STDERR, "Plusieurs collections existent : indiquez leur UUID.\n");
+        foreach ($collections as $collection) {
+            fwrite(STDERR, sprintf("  %s  %s\n", $collection['id'], $collection['name'] ?? ''));
+        }
+        exit(1);
+    }
+}
+if ($collectionId !== null) {
+    if (!Context::valid($collectionId) || Collections::find($collectionId) === null) {
+        fwrite(STDERR, "Collection introuvable : $collectionId\n");
+        exit(1);
+    }
+    Context::set($collectionId);
+}
+
 if ($path === null) {
-    $candidates = glob(Config::path('originals') . '/*.{jpg,jpeg,png,webp}', GLOB_BRACE) ?: [];
+    $candidates = Context::exists() ? (glob(Context::path('media', 'originals') . '/*.{jpg,jpeg,png,webp}', GLOB_BRACE) ?: []) : [];
     sort($candidates);
     $path = $candidates[0] ?? null;
 }

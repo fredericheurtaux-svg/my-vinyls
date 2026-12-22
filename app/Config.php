@@ -31,6 +31,19 @@ final class Config
         return $value;
     }
 
+    /** Surcharge ponctuelle d'une valeur (tests, migration). */
+    public static function set(string $key, mixed $value): void
+    {
+        $ref = &self::$data;
+        foreach (explode('.', $key) as $part) {
+            if (!is_array($ref)) {
+                $ref = [];
+            }
+            $ref = &$ref[$part];
+        }
+        $ref = $value;
+    }
+
     /**
      * Chemin absolu garanti existant (créé au besoin).
      */

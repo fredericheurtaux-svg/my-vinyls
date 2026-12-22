@@ -15,17 +15,30 @@ final class Api
     public static function meta(): never
     {
         $provider = Ai\Factory::create();
+        $user = Auth::user();
+        $collection = $user === null ? null : Collections::find((string) $user['collection_id']);
 
         Response::json([
             'app' => [
                 'name' => (string) Config::get('app.name', 'Mes vinyles'),
-                'auth_enabled' => Auth::enabled(),
+            ],
+            'user' => $user === null ? null : [
+                'login' => $user['login'],
+                'display_name' => $user['display_name'],
+                'role' => $user['role'],
+                'is_admin' => Auth::isAdmin(),
+                'must_change_password' => Auth::mustChangePassword(),
+                'ai_enabled' => Auth::aiEnabled(),
+            ],
+            'collection' => $collection === null ? null : [
+                'id' => $collection['id'],
+                'name' => $collection['name'],
             ],
             'presets' => Presets::list(),
             'default_resolution' => Presets::resolve(null),
             'provider' => $provider->name(),
             'model' => $provider->model(),
-            'available' => $provider->available(),
+            'available' => $provider->available() && Auth::aiEnabled(),
             'valuation' => ['model' => Ai\Factory::estimator()->model()],
             'pricing' => Pricing::snapshot(),
             'limits' => [
@@ -133,6 +146,7 @@ final class Api
      */
     public static function valueAlbums(): never
     {
+        self::requireAi();
         $payload = Request::payload();
         $collectionScope = (string) ($payload['scope'] ?? 'selection') === 'collection';
         $ids = array_values(array_filter(
@@ -229,6 +243,7 @@ final class Api
 
     public static function createImport(): never
     {
+        self::requireAi();
         $state = Import::create();
 
         Response::json(['import' => ['id' => $state['id'], 'progress' => ['total' => 0, 'done' => 0, 'pending' => 0, 'error' => 0, 'remaining' => 0]]], 201);
@@ -262,6 +277,7 @@ final class Api
 
     public static function analyzeNext(string $id): never
     {
+        self::requireAi();
         $payload = Request::payload();
         $resolution = is_string($payload['resolution'] ?? null) ? $payload['resolution'] : null;
 
@@ -325,6 +341,8 @@ final class Api
         fclose($handle);
 
         header('Content-Type: text/csv; charset=utf-8');
+        header('Cache-Control: no-store, private');
+        header('Vary: Cookie');
         header('Content-Disposition: attachment; filename="vinyles-' . date('Y-m-d') . '.csv"');
         header('Content-Length: ' . strlen($csv));
         echo $csv;
@@ -354,7 +372,7 @@ final class Api
         );
 
         foreach (['originals', 'covers', 'thumbs'] as $kind) {
-            $directory = Config::path($kind);
+            $directory = Context::path('media', $kind);
             foreach (glob($directory . '/*') ?: [] as $path) {
                 if (is_file($path)) {
                     $zip->addFile($path, 'media/' . $kind . '/' . basename($path));
@@ -370,6 +388,14 @@ final class Api
         readfile($tmp);
         @unlink($tmp);
         exit;
+    }
+
+    /** Les fonctionnalités IA peuvent être coupées pour un compte. */
+    public static function requireAi(): void
+    {
+        if (!Auth::aiEnabled()) {
+            Response::error('Les fonctionnalités IA sont désactivées pour ce compte.', 403);
+        }
     }
 
     private static function number(mixed $value): string

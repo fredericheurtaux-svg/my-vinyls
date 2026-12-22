@@ -4,7 +4,7 @@ Application web personnelle de gestion d'une collection de vinyles.
 **PHP 8 natif, stockage JSON, aucune base de données, aucun framework, aucun
 processus serveur permanent.** Interface mobile-first.
 
-Deux étapes livrées, puis trois évolutions :
+Deux étapes livrées, puis quatre évolutions :
 
 1. **Reconnaissance** — sélection de photos de pochettes, compression, envoi à
    l'API de vision, correction manuelle, mesure du temps et du coût.
@@ -20,6 +20,11 @@ Deux étapes livrées, puis trois évolutions :
    calculée localement à partir des filtres actifs.
 6. **Consommation** — journal séparant reconnaissance et valorisation
    (requêtes, tokens, coût), avec total général dans le diagnostic.
+7. **Multi-collections (V1)** — comptes individuels et rôles (administrateur du
+   site, gestionnaire de collection), stockage privé isolé par collection
+   (`var/collections/<uuid>/`), écritures verrouillées et atomiques, médias
+   servis par PHP, statistiques de consommation et bascule IA par compte,
+   migration réversible de la collection existante.
 
 ## Démarrage local (Mac)
 
@@ -28,9 +33,16 @@ brew install php                 # PHP 8.x avec gd, curl, exif…
 cp config/config.example.php config/config.php
 php bin/password.php "mon mot de passe"   # coller le hash dans config/config.php
 # renseigner ai.deepseek.api_key dans config/config.php
+php bin/migrate-v1.php           # simulation : affiche le plan, ne modifie rien
+php bin/migrate-v1.php --apply --login=fred --name="Fred"
 php bin/verify.php               # un appel réel, < 0,001 $
 ./bin/serve.sh                   # http://localhost:8080
 ```
+
+Sans données existantes, `php bin/migrate-v1.php --apply --login=fred` crée
+simplement le compte administrateur (mot de passe : hash de
+`auth.password_hash` dans `config/config.php`) et sa première collection vide.
+La connexion se fait ensuite avec l'identifiant et le mot de passe du compte.
 
 `bin/serve.sh` relève les limites `php.ini` locales (2 Mo par défaut), ce que ne
 fait pas un simple `php -S`.
@@ -62,8 +74,13 @@ GD automatiquement.
 
 ```mermaid
 flowchart LR
-  UI["Navigateur<br/>assets/app.js"] -->|JSON + CSRF| FC["Contrôleur<br/>index.php (racine)"]
+  UI["Navigateur<br/>assets/app.js + admin.js"] -->|JSON + CSRF| FC["Contrôleur<br/>index.php (racine)"]
+  FC --> AUTH["app/Auth.php<br/>session, rôles"]
+  AUTH --> USR["app/Users.php<br/>app/Collections.php"]
+  FC --> CTX["app/Context.php<br/>collection autorisée"]
+  FC --> ADM["app/Admin.php"]
   FC --> API["app/Api.php"]
+  CTX --> API
   API --> COL["app/Collection.php"]
   API --> IMP["app/Import.php"]
   API --> VAL["app/Valuation.php"]
@@ -78,8 +95,9 @@ flowchart LR
   AI -->|HTTPS cURL| DS["DeepSeek<br/>vision + estimation"]
   MB -->|HTTPS cURL| MBS["MusicBrainz"]
   MB --> CA[("var/data/discography-cache.json")]
-  ST --> J[("var/data/collection.json")]
-  IMG --> M[("var/media/")]
+  USR --> U[("var/users.json<br/>var/collections.json")]
+  ST --> J[("var/collections/&lt;uuid&gt;/<br/>albums.json · settings.json · usage.json")]
+  IMG --> M[("var/collections/&lt;uuid&gt;/media/")]
 ```
 
 Règles tenues :
@@ -92,18 +110,23 @@ Règles tenues :
   fournisseur et du modèle ;
 - **métier / fournisseur séparés** : `app/Recognition.php` ignore quel modèle
   répond, `app/Ai/DeepSeek.php` est le seul fichier propre à un éditeur ;
+- **isolation centralisée** : `Auth` identifie le compte, `Context` résout la
+  collection autorisée et tous les chemins de stockage ; aucun identifiant de
+  collection venu du navigateur n'est accepté ;
 - **pas de surdimensionnement** : ni Composer, ni ORM, ni bundler.
 
 ## Fichiers
 
 | Fichier | Rôle |
 | --- | --- |
-| `index.php` | contrôleur frontal : authentification, CSRF, routes |
+| `index.php` | contrôleur frontal : connexion, mot de passe, administration, CSRF, routes, médias authentifiés |
 | `assets/{styles.css,app.js}` | interface (JS natif, collection en mémoire) |
+| `assets/admin.js` | gestion des comptes depuis `/admin` |
 | `assets/crop.js` | recadrage de pochette à la prise de photo (JS natif + Canvas) |
 | `app/Api.php` | points d'entrée JSON |
+| `app/{Auth,Users,Collections,Context,Admin}.php` | comptes, rôles, collections, résolution des chemins, API d'administration |
 | `app/Collection.php` | modèle album, CRUD, doublons, export |
-| `app/Store.php` | verrou lecture-modification-écriture, remplacement atomique, sauvegarde |
+| `app/Store.php` | verrou lecture-modification-écriture, remplacement atomique, sauvegarde (fabriques par collection) |
 | `app/Import.php` | import reprenable, une photo par requête |
 | `app/Recognition.php` | compression → fournisseur → normalisation → mesures |
 | `app/Valuation.php` | valorisation par lots, normalisation des fourchettes |
@@ -114,9 +137,10 @@ Règles tenues :
 | `app/Ai/{Provider,Estimator,DeepSeek,Mock,Factory}.php` | couche fournisseur interchangeable (vision + estimation) |
 | `app/{Pricing,Presets,Prompts,Text,Http,Log}.php` | tarifs, résolutions, prompts, normalisation, cURL |
 | `app/{Auth,Csrf,Request,Response,Router,Media,View}.php` | infrastructure HTTP |
-| `app/Views/*.php` | gabarits (coquille SPA, connexion, 404) |
+| `app/Views/*.php` | gabarits (coquille SPA, connexion, mot de passe, administration, 404) |
 | `config/config.php` | configuration réelle (hors versionnement) |
 | `bin/{serve.sh,verify.php,test.php,password.php}` | outils de développement |
+| `bin/migrate-v1.php` | migration vers le stockage multi-collections (`--apply`, `--rollback=<id>`) |
 | `.htaccess` | routage Apache, refus des dossiers privés, en-têtes, cache des assets |
 | `deploy/` | modèle `.user.ini` pour Infomaniak |
 | `DEPLOIEMENT.md` | procédure Infomaniak par SFTP |
@@ -216,13 +240,70 @@ Résultats mis en cache dans `var/data/discography-cache.json` (30 jours,
 120 entrées max, purge des plus anciennes) : une même discographie n'est jamais
 redemandée deux fois.
 
+## Comptes et collections (V1)
+
+- **rôles** : `admin` (administrateur du site) et `manager` (gestionnaire de
+  collection). Aucune inscription publique : seul l'administrateur crée les
+  comptes depuis `/admin` (menu burger → *Administration*).
+- **identifiants** : compte (`users.id`) et collection (`collections.id`, UUID)
+  sont indépendants ; un compte n'a qu'une collection en V1, mais le stockage et
+  les contrôles sont prêts pour plusieurs. Le champ `owner` d'un vinyle reste
+  libre et distinct du compte.
+- **stockage privé** :
+
+  ```
+  var/
+  ├── users.json                  comptes, hachages bcrypt, rôles, états
+  ├── collections.json            collections et associations compte ↔ collection
+  ├── security/attempts.json      limitation des tentatives de connexion
+  ├── data/discography-cache.json cache global MusicBrainz
+  └── collections/<uuid>/
+      ├── albums.json
+      ├── settings.json
+      ├── usage.json              consommation de la collection
+      ├── backups/                30 dernières versions de chaque JSON
+      ├── imports/
+      └── media/{originals,covers,thumbs}/
+  ```
+
+  Les identifiants d'albums, propriétaires, catégories, valorisations et
+  statistiques sont conservés tels quels par la migration.
+- **authentification** : mot de passe haché (`password_hash`), cookie de session
+  `HttpOnly`, `SameSite=Lax`, `Secure` en HTTPS, identifiant régénéré à la
+  connexion. Mot de passe temporaire imposé à la première connexion
+  (`/password`), changement volontaire via *Changer mon mot de passe`. Une
+  désactivation ou une réinitialisation incrémente `session_epoch` et invalide
+  aussitôt les sessions ouvertes.
+- **isolation** : `Auth` identifie le compte, `Context` impose la collection de
+  la session à chaque requête (`$collection`, `$id` ou `$path` venus du client
+  sont ignorés) et centralise les chemins ; les albums et médias d'un autre
+  compte répondent 403 ou 404, y compris pour l'administrateur qui n'accède pas
+  aux collections privées depuis l'interface. Les images passent par
+  `/media/{originals|covers|thumbs}/{nom}` après contrôle de session.
+- **administration** : création de compte (mot de passe temporaire généré),
+  activation/désactivation, réinitialisation de mot de passe, bascule des
+  fonctionnalités IA par compte (`ai_enabled`). L'administrateur ne peut ni se
+  désactiver ni réinitialiser son propre mot de passe par l'API ; il peut en
+  revanche activer ou désactiver l'IA sur son propre compte.
+- **interface** : `/login` (identifiant + mot de passe), nom affiché dans le menu
+  burger, lien *Administration* réservé au rôle `admin`, déconnexion en POST avec
+  CSRF ; à la déconnexion le client vide collection, aperçus et stockage local
+  associé et les réponses privées sont marquées `Cache-Control: no-store`.
+- **migration** (`bin/migrate-v1.php`) : simulation par défaut, `--apply` crée
+  une sauvegarde horodatée (`var/backups/migration-<date>/` avec `MANIFEST.json`),
+  le compte administrateur, sa collection, puis déplace JSON et médias ;
+  `--rollback=<id>` restaure l'état antérieur. Une seconde exécution de
+  `--apply` ne modifie rien (« Migration déjà effectuée »).
+
 ## Suivi de la consommation
 
 `app/Usage.php` journalise une ligne par appel facturé dans
-`var/data/usage.json`, répartie en deux catégories — **reconnaissance** (import)
-et **valorisation** — puis agrège à la lecture : requêtes, tokens entrants,
-tokens sortants, tokens en cache, coût du dernier appel, coût cumulé et date.
-Le diagnostic affiche les deux catégories plus un total général.
+`var/collections/<uuid>/usage.json`, répartie en deux catégories —
+**reconnaissance** (import) et **valorisation** — puis agrège à la lecture :
+requêtes, tokens entrants, tokens sortants, tokens en cache, coût du dernier
+appel, coût cumulé et date. Le diagnostic affiche les deux catégories plus un
+total général. Chaque collection possède donc ses propres statistiques, isolées
+des autres comptes.
 
 Le journal est plafonné à 500 entrées (les plus anciennes sont écartées) : les
 cumuls restent exacts tant que la limite n'est pas atteinte. Vider le fichier
@@ -230,7 +311,7 @@ remet les compteurs à zéro.
 
 ## Données
 
-`var/data/collection.json` — un objet par album :
+`var/collections/<uuid>/albums.json` — un objet par album :
 
 ```json
 {
@@ -269,9 +350,10 @@ estimation, `manuel` après correction. `analysis` conserve les métadonnées de
 reconnaissance.
 
 Garanties d'écriture : verrou exclusif couvrant toute la séquence
-lecture-modification-écriture, remplacement atomique du fichier, sauvegarde
-automatique avant chaque modification (`var/data/backups/`, 30 conservées),
-restauration du dernier état valide si le JSON est corrompu.
+lecture-modification-écriture, JSON revalidé, remplacement atomique du fichier,
+sauvegarde automatique avant chaque modification
+(`var/collections/<uuid>/backups/`, 30 conservées), restauration du dernier état
+valide si le JSON est corrompu.
 
 ## Import
 
@@ -348,8 +430,13 @@ Recherche : insensible aux accents et à la casse, sans appel serveur —
 
 | Méthode | Route | Rôle |
 | --- | --- | --- |
-| `GET` | `/api/meta` | fournisseur, paliers, tarifs, compteurs, imports |
+| `GET`/`POST` | `/login` | page de connexion (identifiant + mot de passe) |
+| `POST` | `/logout` | déconnexion (CSRF requis) |
+| `GET`/`POST` | `/password` | changement de mot de passe (imposé à la première connexion) |
+| `GET` | `/admin` | écran d'administration (rôle `admin` uniquement) |
+| `GET` | `/api/meta` | fournisseur, paliers, tarifs, compteurs, imports, compte |
 | `GET` | `/api/collection` | collection complète + compteurs |
+| `POST` | `/api/albums` | ajout manuel d'un album |
 | `POST` | `/api/imports` | ouvre un import |
 | `POST` | `/api/imports/{id}/photos` | ajoute une photo (champ `photo`) |
 | `POST` | `/api/imports/{id}/next` | identifie la photo suivante |
@@ -358,21 +445,45 @@ Recherche : insensible aux accents et à la casse, sans appel serveur —
 | `PATCH` | `/api/albums/{id}` | correction / validation / valeurs de marché |
 | `POST` | `/api/albums/owner` | affecte un propriétaire à plusieurs albums |
 | `POST` | `/api/valuation` | valorisation par lots (`ids`, `skip_valued`) ou collection entière (`scope: "collection"`, `offset`, `limit`) |
-| `GET` | `/api/usage` | consommation par catégorie + total général |
+| `GET` | `/api/usage` | consommation de la collection par catégorie + total général |
 | `GET` | `/api/artists/search` | recherche d'artiste (`name`) — MusicBrainz, questions d'homonymie |
 | `GET` | `/api/artists/{id}/albums` | discographie d'un artiste (`name` en query, pour le repli) |
 | `DELETE` | `/api/albums/{id}` | suppression (album + fichiers) |
-| `GET` | `/api/export.csv` | inventaire CSV (BOM, `;`, 17 colonnes) |
-| `GET` | `/api/backup` | sauvegarde ZIP (collection + photos) |
-| `GET` | `/media/{originals\|covers\|thumbs}/{nom}` | images, servies par PHP |
+| `GET` | `/api/export.csv` | inventaire CSV de la collection (BOM, `;`, 17 colonnes) |
+| `GET` | `/api/backup` | sauvegarde ZIP de la collection (JSON + photos) |
+| `GET` | `/api/admin/users` | liste des comptes (rôle `admin`) |
+| `POST` | `/api/admin/users` | crée un compte et sa collection (mot de passe temporaire renvoyé) |
+| `POST` | `/api/admin/users/{id}/active` | active ou désactive un compte |
+| `POST` | `/api/admin/users/{id}/password` | génère un nouveau mot de passe temporaire |
+| `POST` | `/api/admin/users/{id}/ai` | active ou désactive l'IA pour ce compte |
+| `GET` | `/media/{originals\|covers\|thumbs}/{nom}` | images de la collection de la session, servies par PHP |
 
-Toute écriture exige l'en-tête `X-CSRF-Token` ; toutes les images passent par un
-proxy qui empêche tout accès direct aux fichiers stockés.
+Toutes les routes `/api/*` et `/media/*` exigent une session valide ; une
+demande anonyme reçoit un 401 JSON (ou une redirection vers `/login`). Toute
+écriture exige l'en-tête `X-CSRF-Token` (ou le champ `_csrf` des formulaires).
+Les identifiants `collection` éventuellement glissés dans la requête sont
+ignorés : la collection est toujours celle du compte connecté.
 
 ## Sécurité
 
-- mot de passe unique (hachage bcrypt) + session, verrouillage après 8 échecs ;
+- comptes individuels : mots de passe hachés (`password_hash`/`password_verify`),
+  rôles `admin`/`manager`, aucun compte créé depuis la page de connexion,
+  verrouillage temporaire après 8 échecs par identifiant ;
+- sessions : cookie `HttpOnly`, `SameSite=Lax`, `Secure` en HTTPS, identifiant
+  régénéré à la connexion, invalidation immédiate des sessions à la
+  désactivation ou à la réinitialisation du mot de passe (`session_epoch`) ;
+- isolation : collection résolue côté serveur (`Context`), chemins centralisés,
+  contrôle d'accès sur chaque lecture, écriture, suppression, import, export et
+  valorisation, refus des traversées de chemin (`..`, segments inattendus) ;
+  l'administrateur ne voit pas les collections privées des autres comptes ;
+- images privées servies uniquement par PHP après contrôle de session ;
+- réponses privées marquées `Cache-Control: no-store` ; le client vide ses
+  données et son stockage local à la déconnexion ;
+- écritures JSON verrouillées (`flock`), JSON revalidé et remplacement atomique,
+  sauvegardes par collection ;
 - clés API hors d'atteinte du navigateur et jamais renvoyées au client ;
+- validation des fichiers envoyés : type réel (`finfo`), dimensions
+  (`getimagesize`), taille et nombre de pixels, noms générés côté serveur ;
 - `.htaccess` racine : `Options -Indexes`, refus des fichiers cachés et des
   extensions sensibles (`json`, `log`, `zip`, `ini`, `md`…), refus en `403` des
   dossiers `app/`, `config/`, `var/`, `bin/`, `deploy/` et `.git` ; chaque dossier
@@ -388,12 +499,13 @@ proxy qui empêche tout accès direct aux fichiers stockés.
 
 - une centaine de vinyles visés : la collection entière est chargée en mémoire,
   au-delà de quelques milliers d'albums il faudrait paginer ;
-- l'état de verrouillage de connexion est global (usage personnel) ;
-- pas encore de classification de rangement ni d'estimation de valeur globale :
-  les champs existent dans le JSON mais ne sont pas alimentés ;
 - la discographie dépend de MusicBrainz : pas de genres pour certains artistes,
   pochettes souvent absentes, réponses parfois partielles (503) — sans impact
   sur la saisie manuelle, qui reste toujours possible.
+- V1 multi-collections : pas d'inscription publique, pas de collection partagée
+  entre plusieurs comptes, pas d'invitation par e-mail, pas de quotas avancés
+  (seule une bascule IA par compte est proposée) ; une seule collection par
+  compte ; la clé API reste commune et côté serveur ;
 - la valorisation ne s'appuie que sur l'artiste, le titre et l'année : le
   pressage et l'état du disque ne sont pas connus, la fourchette reste
   indicative et ne distingue pas les éditions rares ;

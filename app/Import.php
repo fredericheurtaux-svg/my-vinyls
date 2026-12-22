@@ -73,7 +73,7 @@ final class Import
     /** @return list<array<string, mixed>> */
     public static function open(): array
     {
-        $directory = Config::path('imports');
+        $directory = Context::path('imports');
         $out = [];
         foreach (glob($directory . '/*.json') ?: [] as $path) {
             $data = Store::import(basename($path, '.json'))->read();

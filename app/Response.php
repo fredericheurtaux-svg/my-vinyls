@@ -11,7 +11,8 @@ final class Response
     {
         http_response_code($status);
         header('Content-Type: application/json; charset=utf-8');
-        header('Cache-Control: no-store');
+        header('Cache-Control: no-store, private');
+        header('Vary: Cookie');
         echo json_encode($data, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_PRESERVE_ZERO_FRACTION);
         exit;
     }
@@ -33,6 +34,9 @@ final class Response
     {
         http_response_code($status);
         header('Content-Type: text/html; charset=utf-8');
+        header('Cache-Control: no-store, private');
+        header('Pragma: no-cache');
+        header('Vary: Cookie');
         echo $html;
         exit;
     }

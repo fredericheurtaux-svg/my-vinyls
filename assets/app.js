@@ -4,6 +4,7 @@
 
     const boot = window.__APP__ || {};
     const basePath = boot.basePath || '';
+    const account = boot.user || {};
     let csrf = boot.csrf || '';
 
     const state = {
@@ -110,6 +111,7 @@
         try { data = raw ? JSON.parse(raw) : null; } catch { data = null; }
 
         if (response.status === 401) {
+            purgePrivate();
             window.location.href = basePath + '/login';
             throw new Error('Session expirée.');
         }
@@ -1416,12 +1418,48 @@
 
     // --- Menu ---------------------------------------------------------------
 
+    /** Efface les données privées du navigateur avant de quitter la session. */
+    function purgePrivate() {
+        state.albums = [];
+        state.selected = new Set();
+        state.importId = null;
+        state.meta = null;
+        try {
+            Object.keys(localStorage)
+                .filter((key) => key.startsWith('vinyle.'))
+                .forEach((key) => localStorage.removeItem(key));
+            sessionStorage.clear();
+        } catch { /* stockage indisponible */ }
+    }
+
+    function logout() {
+        if (state.busy) return;
+        state.busy = true;
+        purgePrivate();
+        const form = document.createElement('form');
+        form.method = 'post';
+        form.action = basePath + '/logout';
+        const token = document.createElement('input');
+        token.type = 'hidden';
+        token.name = '_csrf';
+        token.value = csrf;
+        form.appendChild(token);
+        document.body.appendChild(form);
+        form.submit();
+    }
+
     function openMenu() {
         const ids = selectedIds();
         const hint = ids.length === 0
             ? 'Aucune sélection'
             : (ids.length === 1 ? '1 vinyle' : `${ids.length} vinyles`);
-        const disabled = ids.length === 0 ? ' disabled' : '';
+        const aiOff = state.meta && state.meta.available === false;
+        const disabled = ids.length === 0 || aiOff ? ' disabled' : '';
+        const aiHint = aiOff ? 'IA désactivée' : null;
+        const name = account.display_name || account.login || '';
+        const admin = account.is_admin
+            ? `<li><a href="${basePath}/admin">Administration des comptes</a></li>`
+            : '';
 
         openSheet(`
             <div class="sheet-head">
@@ -1429,15 +1467,18 @@
                 <button type="button" class="icon" data-close aria-label="Fermer">&times;</button>
             </div>
             <div class="sheet-body">
+                <p class="menu-account muted">${esc(name)}</p>
                 <ul class="menu">
                     <li><button type="button" id="menu-select">${state.selecting ? 'Quitter la sélection' : 'Sélectionner des vinyles'}</button></li>
-                    <li><button type="button" id="menu-value"${disabled}>Valoriser la sélection<span class="hint">${esc(hint)}</span></button></li>
+                    <li><button type="button" id="menu-value"${disabled}>Valoriser la sélection<span class="hint">${esc(aiHint || hint)}</span></button></li>
                     <li><button type="button" id="menu-owner"${disabled}>Affecter un propriétaire<span class="hint">${esc(hint)}</span></button></li>
-                    <li><button type="button" id="menu-revalue">Revaloriser la collection<span class="hint">${esc(state.albums.length === 1 ? '1 vinyle' : `${number.format(state.albums.length)} vinyles`)}</span></button></li>
+                    <li><button type="button" id="menu-revalue"${aiOff ? ' disabled' : ''}>Revaloriser la collection<span class="hint">${esc(aiHint || (state.albums.length === 1 ? '1 vinyle' : `${number.format(state.albums.length)} vinyles`))}</span></button></li>
                     <li><button type="button" id="menu-diagnostic">Réglages et diagnostic</button></li>
                     <li><a href="${basePath}/api/export.csv">Exporter en CSV</a></li>
                     <li><a href="${basePath}/api/backup">Sauvegarder la collection</a></li>
-                    <li><a href="${basePath}/logout" class="danger">Se déconnecter</a></li>
+                    ${admin}
+                    <li><a href="${basePath}/password">Changer mon mot de passe</a></li>
+                    <li><button type="button" id="menu-logout" class="danger">Se déconnecter</button></li>
                 </ul>
             </div>
         `);
@@ -1451,6 +1492,7 @@
         sheet.querySelector('#menu-owner').addEventListener('click', openOwnerAssign);
         sheet.querySelector('#menu-revalue').addEventListener('click', openRevaluation);
         sheet.querySelector('#menu-diagnostic').addEventListener('click', openDiagnostic);
+        sheet.querySelector('#menu-logout').addEventListener('click', logout);
     }
 
     // --- Réglages et diagnostic ---------------------------------------------
@@ -1642,6 +1684,11 @@
             $('#empty').textContent = error.message;
         });
     }
+
+    // Pas de restitution d'un écran privé depuis le cache de l'historique (retour arrière).
+    window.addEventListener('pageshow', (event) => {
+        if (event.persisted) window.location.reload();
+    });
 
     document.addEventListener('DOMContentLoaded', bootApp);
 })();

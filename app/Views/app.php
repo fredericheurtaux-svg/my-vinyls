@@ -5,6 +5,8 @@ declare(strict_types=1);
 /** @var array{total:int} $counters */
 /** @var string $csrf */
 /** @var string $appName */
+/** @var array{login:string,display_name:string,role:string,is_admin:bool,ai_enabled:bool} $user */
+/** @var string $collectionName */
 
 use Vinyle\View;
 ?>
@@ -23,6 +25,8 @@ use Vinyle\View;
             'csrf' => $csrf,
             'basePath' => rtrim((string) \Vinyle\Config::get('app.base_path', ''), '/'),
             'total' => $counters['total'],
+            'user' => $user,
+            'collection' => $collectionName,
         ], JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE) ?>;
     </script>
     <script src="<?= View::escape(View::asset('assets/crop.js')) ?>" defer></script>

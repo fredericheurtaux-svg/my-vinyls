@@ -34,10 +34,27 @@ racine du projet**, et tout le code privé se trouve *sous* elle.
 │   └── config.php       ← configuration réelle, à créer sur le serveur
 ├── bin/                 ← outils en ligne de commande
 ├── deploy/              ← modèle .user.ini
-└── var/                 ← données, photos, journaux (créé au besoin)
+└── var/                 ← données privées, photos, journaux (jamais téléversé)
+    ├── users.json              comptes (hachages bcrypt, rôles, états)
+    ├── collections.json        collections et associations compte ↔ collection
+    ├── security/               tentatives de connexion (var/security/attempts.json)
+    ├── data/                   cache MusicBrainz, imports
+    ├── logs/                   journaux PHP et application
+    └── collections/<uuid>/     une par collection
+        ├── albums.json
+        ├── settings.json
+        ├── usage.json
+        ├── backups/            versions successives des JSON
+        ├── imports/
+        └── media/{originals,covers,thumbs}/
 ```
 
 **Ne pas téléverser** : `var/`, `config/config.php`, `.git`.
+
+Les médias étant désormais stockés par collection, l'ancien `var/data/`
+(`collection.json`, `usage.json`, `imports/`, `backups/`) et l'ancien `var/media/`
+ne servent plus qu'à la migration (section 9) ; ils restent ignorés par le
+`.htaccess` racine.
 
 ## 3. Protection des dossiers privés
 
@@ -58,8 +75,10 @@ est la **seule** barrière HTTP devant `app/`, `config/`, `var/`, `bin/`,
 Chaque dossier privé contient en plus son propre `.htaccess` (`Require all
 denied`) : défense en profondeur si la configuration Apache du parent changeait.
 Vérifier que ces fichiers cachés ont bien été téléversés (`ls -a` en SFTP) : sans
-`.htaccess`, `config/config.php` et `var/data/collection.json` seraient
-téléchargeables.
+`.htaccess`, `config/config.php`, `var/users.json` ou
+`var/collections/<uuid>/albums.json` seraient téléchargeables. Les identifiants
+d'albums et les images ne sont servis que par `index.php`, après contrôle de
+session et de collection.
 
 Contrôles à faire une fois en ligne — chacun doit répondre **403** ou **404**,
 jamais le contenu du fichier :
@@ -67,7 +86,10 @@ jamais le contenu du fichier :
 - `https://exemple.ch/config/config.php`
 - `https://exemple.ch/config/config.example.php`
 - `https://exemple.ch/app/Api.php`
-- `https://exemple.ch/var/data/collection.json`
+- `https://exemple.ch/var/users.json`
+- `https://exemple.ch/var/collections.json`
+- `https://exemple.ch/var/security/attempts.json`
+- `https://exemple.ch/var/collections/<uuid>/albums.json`
 - `https://exemple.ch/var/logs/app.log`
 - `https://exemple.ch/bin/serve.sh`
 
@@ -100,9 +122,11 @@ bye
 EOF
 ```
 
-`var/` est exclu : il doit rester intact d'un déploiement à l'autre (données et
-photos de la collection). `config/config.php` est exclu aussi : la configuration
-du serveur (clé API, mot de passe) est créée une seule fois, à la main.
+`var/` est exclu : il doit rester intact d'un déploiement à l'autre (comptes,
+collections, données et photos). `config/config.php` est exclu aussi : la
+configuration du serveur (clé API, `auth.password_hash` utilisé seulement par la
+migration) est créée une seule fois, à la main. Les `.htaccess` des sous-dossiers
+sont dans Git ; vérifier leur présence après un premier déploiement.
 
 Contrôler juste après le premier envoi que les `.htaccess` sont bien là (ce sont
 eux qui protègent le site) :
@@ -122,11 +146,18 @@ cp config/config.example.php /tmp/config.php
 lftp -u "$USER","$PASS" "$SITE" -e "mkdir -p $REMOTE/config; put /tmp/config.php -o $REMOTE/config/config.php; bye"
 ```
 
-Le hash du mot de passe se génère en local :
+Le hash du mot de passe administrateur (utilisé par la migration V1) se génère
+en local :
 
 ```bash
 php bin/password.php "mon mot de passe de production"
 ```
+
+Une fois la migration effectuée, les mots de passe vivent dans
+`var/users.json` : `auth.password_hash` n'est plus relu par l'application
+(seulement par `bin/migrate-v1.php`). Les comptes suivants sont créés depuis
+`/admin` ; leur mot de passe temporaire est affiché une seule fois et doit être
+changé à la première connexion.
 
 ### MusicBrainz
 
@@ -149,8 +180,10 @@ surveiller côté facturation : le service est gratuit.
 
 ## 5. Dossiers inscriptibles
 
-L'application crée elle-même `var/data`, `var/data/imports`, `var/data/backups`,
-`var/media/*`, `var/logs` et `var/tmp`. Si les droits ne le permettent pas :
+L'application crée elle-même `var`, `var/collections`, `var/security`,
+`var/data`, `var/logs`, `var/tmp` et, pour chaque collection, `backups/`,
+`imports/` et `media/{originals,covers,thumbs}` (droits `0775`). Si les droits ne
+le permettent pas :
 
 ```bash
 lftp -u "$USER","$PASS" "$SITE" -e "chmod -R 775 $REMOTE/var; bye"
@@ -196,28 +229,37 @@ Tous les liens, redirections et URL d'images en tiennent compte.
 
 ## 8. Vérifications après déploiement
 
-1. `https://exemple.ch/` affiche l'écran de connexion.
-2. Se connecter, la collection (vide) s'affiche.
-3. *Ajouter des vinyles* → une photo → l'album est identifié et son coût
-   apparaît dans le bloc **Diagnostic**.
-4. `https://exemple.ch/api/export.csv` renvoie un refus tant qu'on n'est pas
-   connecté (avec la session, il renvoie le CSV).
-5. Les six URL privées de la section 3 répondent 403 ou 404.
-6. Recharger la page : la collection est toujours là (écriture JSON effective).
-7. Menu burger → *Valoriser la sélection* : disponible seulement après avoir
+1. `https://exemple.ch/` redirige vers `/login` : l'écran de connexion s'affiche.
+2. Se connecter avec le compte administrateur, la collection s'affiche.
+3. `https://exemple.ch/api/collection` et `https://exemple.ch/api/export.csv`
+   renvoient un 401 JSON sans session (avec la session, ils renvoient les
+   données ou le CSV de la collection).
+4. Menu burger → *Administration* : créer un second compte, noter le mot de
+   passe temporaire, se déconnecter, se reconnecter avec ce compte → le
+   changement de mot de passe est imposé. Vérifier que ce compte ne voit aucun
+   album du premier, que `/admin` lui répond 403 et qu'une image de la première
+   collection répond 401/403/404 via `/media/...`.
+5. Les URL privées de la section 3 répondent 403 ou 404.
+6. *Ajouter des vinyles* → une photo → l'album est identifié et son coût
+   apparaît dans le bloc **Diagnostic** (compté dans `usage.json` de la
+   collection).
+7. Le flux vidéo est arrêté après la prise de vue et le recadrage se fait dans
+   le navigateur sans appel externe.
+8. Recharger la page : la collection est toujours là (écriture JSON effective).
+9. Menu burger → *Valoriser la sélection* : disponible seulement après avoir
    sélectionné des albums ; le traitement demande confirmation et enregistre les
    fourchettes au fil de l'eau.
-8. Modifier un vinyle → bouton loupe à côté du champ **Album** : la discographie
-   de l'artiste doit s'afficher. Si elle reste sur « Chargement de la
-   discographie… » ou affiche une erreur, vérifier le `User-Agent` MusicBrainz
-   puis `var/data/discography-cache.json`. Le quota d'un appel par seconde rend
-   la première requête lente (5 à 10 s sur une discographie volumineuse) ; les
-   suivantes sont servies par le cache.
-9. *Ajouter des vinyles* → *Prendre une photo* (ou une photo unique de la
-   galerie) : l'écran **Cadrer la pochette** s'ouvre avec le contour détecté, la
-   loupe et l'aperçu carré ; *Sans recadrage* transmet la photo d'origine. Rien
-   n'est à configurer côté serveur : `assets/crop.js` est un fichier statique
-   chargé comme `app.js`, sans bibliothèque ni appel externe.
+10. Modifier un vinyle → bouton loupe à côté du champ **Album** : la discographie
+    de l'artiste doit s'afficher. Si elle reste sur « Chargement de la
+    discographie… » ou affiche une erreur, vérifier le `User-Agent` MusicBrainz
+    puis `var/data/discography-cache.json`. Le quota d'un appel par seconde rend
+    la première requête lente (5 à 10 s sur une discographie volumineuse) ; les
+    suivantes sont servies par le cache.
+11. *Ajouter des vinyles* → *Prendre une photo* (ou une photo unique de la
+    galerie) : l'écran **Cadrer la pochette** s'ouvre avec le contour détecté, la
+    loupe et l'aperçu carré ; *Sans recadrage* transmet la photo d'origine. Rien
+    n'est à configurer côté serveur : `assets/crop.js` est un fichier statique
+    chargé comme `app.js`, sans bibliothèque ni appel externe.
 
 En cas de page blanche : consulter `var/logs/app.log` et `var/logs/php.log` (les
 erreurs ne sont jamais affichées en production), puis passer `'debug' => true`
@@ -231,16 +273,14 @@ touche pas à `var/`). Ne jamais écraser `config/config.php` ni `var/`.
 Après une modification du CSS ou du JS, `View::asset()` ajoute automatiquement
 `?v=<date du fichier>` : aucun cache à purger.
 
-Aucune migration de données n'est nécessaire pour le propriétaire (`owner`), la
+### Mises à jour antérieures (sans migration)
+
+Aucune migration de données n'a été nécessaire pour le propriétaire (`owner`), la
 valorisation (`market`) ni la discographie (`musicbrainz_id`) : les albums
-existants restent lisibles, les champs manquants sont simplement vides. Fichiers
-concernés par ces évolutions : `app/{Collection,Valuation,Api,Prompts}.php`,
-`app/Ai/{Estimator,DeepSeek,Mock,Factory}.php`, `app/{Discography,DiscographySource,MusicBrainz,DiscographyError,Cache}.php`,
-`index.php`, `app/Views/app.php`, `assets/{app.js,styles.css}`. Le recadrage
-des pochettes est purement frontal : `assets/crop.js` (nouveau fichier), son
-bloc CSS dans `assets/styles.css`, `<script>` dans `app/Views/app.php` et
-l'intégration dans `assets/app.js`. Aucune modification de `.htaccess`, de PHP
-métier ni de configuration n'est nécessaire.
+existants restent lisibles, les champs manquants sont simplement vides. Le
+recadrage des pochettes est purement frontal : `assets/crop.js`, son bloc CSS
+dans `assets/styles.css`, `<script>` dans `app/Views/app.php` et l'intégration
+dans `assets/app.js`.
 
 Le cache de discographie (`var/data/discography-cache.json`) est un simple
 fichier jetable : le supprimer ne coûte qu'un nouvel appel MusicBrainz. Si le
@@ -248,14 +288,72 @@ bloc `musicbrainz` manque dans `config/config.php`, la fonctionnalité de
 recherche d'albums est la seule à en souffrir ; le reste de l'application
 fonctionne.
 
+### Évolution V1 — multi-collections
+
+Fichiers nouveaux ou modifiés : `index.php`, `app/{Auth,Store,Config,Response,Media,Import,Api,Usage}.php`,
+`app/{Admin,Collections,Context,Users}.php` (nouveaux), `app/Views/{app,login,admin,password}.php`,
+`assets/{app.js,admin.js,styles.css}`, `bin/{migrate-v1.php,verify.php,test.php}`,
+`config/config.example.php`, `README.md`, `DEPLOIEMENT.md`. Aucun changement de
+`.htaccess` racine n'est requis ; `var/.htaccess` continue de bloquer `var/`.
+
+### Procédure de migration V1
+
+À exécuter **sur le serveur**, en SSH ou via le terminal Infomaniak, depuis la
+racine de l'application. La migration est reproductible : une seconde exécution
+avec `--apply` s'arrête sans rien écraser.
+
+1. **Sauvegarder** `var/` et `config/config.php` (copie locale ou archive).
+   La migration crée aussi sa propre sauvegarde dans
+   `var/backups/migration-<horodatage>/` (`MANIFEST.json` + anciens fichiers).
+2. Vérifier que `config/config.php` contient bien `auth.password_hash` (hash du
+   mot de passe administrateur, généré avec `php bin/password.php`). C'est ce
+   hash qui devient celui du compte administrateur.
+3. **Simulation** (aucune écriture) :
+
+   ```bash
+   php bin/migrate-v1.php --login=fred --name="Frédéric" --collection="Ma collection"
+   ```
+
+4. **Exécution** :
+
+   ```bash
+   php bin/migrate-v1.php --apply --login=fred --name="Frédéric" --collection="Ma collection"
+   ```
+
+   La commande crée `var/users.json` (compte `fred`, rôle `admin`) et
+   `var/collections.json`, génère un UUID de collection, déplace
+   `var/data/collection.json` → `var/collections/<uuid>/albums.json`,
+   `var/data/usage.json` → `var/collections/<uuid>/usage.json` et
+   `var/media/{originals,covers,thumbs}` → `var/collections/<uuid>/media/...`.
+   Les identifiants d'albums, propriétaires, catégories, valorisations et
+   statistiques sont conservés tels quels ; les URL d'images restent
+   `/media/...` (servies par PHP après authentification).
+5. Se connecter sur `/` avec `fred` et le mot de passe correspondant à
+   `auth.password_hash`. La collection est là, les pochettes s'affichent.
+6. Créer les comptes des amis depuis `/admin`.
+
+**Retour arrière** : `php bin/migrate-v1.php --rollback=<horodatage>` restaure
+`var/data/` et `var/media/` depuis `var/backups/migration-<horodatage>/` et
+supprime `var/users.json`/`var/collections.json`. Il est refusé dès qu'une autre
+collection a été créée (pour ne pas détruire de données). Remettre ensuite les
+fichiers PHP de la version précédente.
+
 ## 10. Sauvegarde et restauration
 
-- depuis l'interface, bouton *Sauvegarde* : archive ZIP de `collection.json` et
-  de toutes les photos, à télécharger et conserver hors ligne ;
-- côté serveur, `var/data/backups/` contient les 30 dernières versions du JSON
-  (une sauvegarde automatique précède chaque modification) ;
-- restauration : remettre `collection.json` et `var/media/` à leur place, ou
-  utiliser la sauvegarde ZIP. Aucun schéma à migrer.
+- depuis l'interface, bouton *Sauvegarde* : archive ZIP des données et des
+  photos de **la collection connectée** (`albums.json` et `media/`), à
+  télécharger et conserver hors ligne ;
+- côté serveur, `var/collections/<uuid>/backups/` contient les 30 dernières
+  versions de chaque JSON de la collection (une sauvegarde automatique précède
+  chaque modification) ;
+- les fichiers globaux `var/users.json`, `var/collections.json` et
+  `var/security/attempts.json` sont à inclure dans les sauvegardes serveur
+  (comptes, rôles, associations) ; sans eux, les collections restent sur le
+  disque mais plus aucun compte ne peut s'y connecter ;
+- restauration : remettre `albums.json`, `usage.json`, `settings.json` dans
+  `var/collections/<uuid>/` et `media/` dans `var/collections/<uuid>/media/`,
+  ou utiliser la sauvegarde ZIP. Aucun schéma à migrer.
+
 
 ## 11. Coûts
 
@@ -276,3 +374,9 @@ La **recherche de discographie** est gratuite (MusicBrainz) et ne consomme aucun
 token. Chaque discographie est mise en cache 30 jours, donc une collection de cent
 vinyles d'une cinquantaine d'artistes représente au plus quelques dizaines de
 requêtes, une seule fois.
+
+Depuis la V1, chaque collection possède son propre journal
+`var/collections/<uuid>/usage.json` : importations, valorisations, tokens et
+coûts estimés sont comptés séparément par collection, la clé API restant commune
+et stockée côté serveur. L'administrateur peut désactiver les fonctionnalités IA
+pour un compte depuis `/admin` (les appels sont alors refusés pour ce compte).

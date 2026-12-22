@@ -32,6 +32,8 @@ return [
         'originals' => $root . '/var/media/originals',
         'covers' => $root . '/var/media/covers',
         'thumbs' => $root . '/var/media/thumbs',
+        'collections' => $root . '/var/collections',
+        'security' => $root . '/var/security',
         'logs' => $root . '/var/logs',
         'tmp' => $root . '/var/tmp',
     ],

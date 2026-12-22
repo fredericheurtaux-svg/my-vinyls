@@ -1098,3 +1098,97 @@ label.check input {
         height: min(52vh, 480px);
     }
 }
+
+/* --- Administration des comptes ----------------------------------------- */
+
+.menu-account {
+    margin: 0 0 8px;
+    font-size: .85rem;
+}
+
+.admin {
+    display: grid;
+    gap: 20px;
+}
+
+.admin h2 {
+    margin: 0 0 8px;
+    font-size: 1.05rem;
+}
+
+.admin-box {
+    padding: 16px;
+    background: var(--surface);
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+}
+
+.admin-secret {
+    word-break: break-word;
+    font-weight: 600;
+}
+
+.accounts {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: grid;
+    gap: 12px;
+}
+
+.account {
+    display: grid;
+    gap: 6px;
+    padding: 12px;
+    background: var(--surface);
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    font-size: .9rem;
+}
+
+.account.is-off {
+    opacity: .7;
+}
+
+.account-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 8px;
+}
+
+.account-badges {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+}
+
+.badge {
+    padding: 2px 8px;
+    border-radius: 999px;
+    background: var(--accent-soft);
+    color: var(--muted);
+    font-size: .78rem;
+}
+
+.badge.is-on {
+    color: var(--accent);
+    font-weight: 600;
+}
+
+.account-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-top: 4px;
+}
+
+.account-actions button {
+    min-height: 40px;
+    padding: 0 12px;
+    font-size: .85rem;
+}
+
+.admin-links {
+    font-size: .9rem;
+}

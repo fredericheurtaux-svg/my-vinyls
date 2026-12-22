@@ -15,7 +15,11 @@ use Vinyle\Ai\DeepSeek;
 use Vinyle\Ai\ProviderError;
 use Vinyle\Cache;
 use Vinyle\Collection;
+use Vinyle\Collections;
+use Vinyle\Store;
+use Vinyle\Users;
 use Vinyle\Config;
+use Vinyle\Context;
 use Vinyle\Discography;
 use Vinyle\DiscographySource;
 use Vinyle\MusicBrainz;
@@ -61,6 +65,22 @@ function dump(mixed $value): string
 function section(string $title): void
 {
     echo "\n$title\n";
+}
+
+/** Suppression récursive d'un répertoire de test. */
+function removeTree(string $dir): void
+{
+    if (!is_dir($dir)) {
+        return;
+    }
+    foreach (scandir($dir) ?: [] as $entry) {
+        if ($entry === '.' || $entry === '..') {
+            continue;
+        }
+        $path = $dir . '/' . $entry;
+        is_dir($path) ? removeTree($path) : @unlink($path);
+    }
+    @rmdir($dir);
 }
 
 /** Mardi 2026-01-06 02:00 UTC (heure pleine) et 15:00 UTC (heures creuses). */
@@ -261,8 +281,16 @@ $sandbox = sys_get_temp_dir() . '/vinyle-usage-' . bin2hex(random_bytes(4));
 mkdir($sandbox . '/backups', 0o775, true);
 Config::load(array_merge($originalConfig, ['paths' => array_merge(
     (array) ($originalConfig['paths'] ?? []),
-    ['data' => $sandbox, 'backups' => $sandbox . '/backups'],
+    [
+        'var' => $sandbox,
+        'data' => $sandbox,
+        'backups' => $sandbox . '/backups',
+        'collections' => $sandbox . '/collections',
+        'security' => $sandbox . '/security',
+    ],
 )]));
+$sandboxCollection = '11111111-1111-4111-8111-111111111111';
+Context::set($sandboxCollection);
 
 check('journal vide au départ', Usage::summary()['total']['requests'], 0);
 Usage::record(Usage::RECOGNITION, [
@@ -289,17 +317,12 @@ checkClose('total général · coût', $usage['total']['cost_usd'], 0.001);
 check('total général · requêtes', $usage['total']['requests'], 3);
 check('deux catégories exposées', array_keys($usage['categories']), ['recognition', 'valuation']);
 
+check('journal rangé dans la collection courante', is_file($sandbox . '/collections/' . $sandboxCollection . '/usage.json'), true);
+check('aucun journal global résiduel', is_file($sandbox . '/usage.json'), false);
+
+Context::set(null);
 Config::load($originalConfig);
-foreach (glob($sandbox . '/*') ?: [] as $entry) {
-    if (is_file($entry)) {
-        @unlink($entry);
-    }
-}
-foreach (glob($sandbox . '/backups/*') ?: [] as $entry) {
-    @unlink($entry);
-}
-@rmdir($sandbox . '/backups');
-@rmdir($sandbox);
+removeTree($sandbox);
 
 $crafted = Usage::summarize([
     ['category' => 'valuation', 'at' => '2026-01-01T10:00:00+00:00', 'requests' => 1, 'cost_usd' => 0.5],
@@ -487,6 +510,209 @@ file_put_contents($cacheFile, json_encode([
 check('cache · entrée expirée', (new Cache($cacheFile, 60))->get('vieille'), null);
 check('cache · entrée encore valide', (new Cache($cacheFile, 7200))->get('vieille'), ['groups' => []]);
 @unlink($cacheFile);
+
+
+// --- Comptes, collections et isolation -----------------------------------
+
+section('Comptes et collections (V1 multi-collections)');
+
+$sandbox2 = sys_get_temp_dir() . '/vinyle-v1-' . bin2hex(random_bytes(4));
+mkdir($sandbox2, 0o775, true);
+Config::load(array_merge($originalConfig, ['paths' => array_merge(
+    (array) ($originalConfig['paths'] ?? []),
+    [
+        'var' => $sandbox2,
+        'backups' => $sandbox2 . '/backups',
+        'collections' => $sandbox2 . '/collections',
+        'security' => $sandbox2 . '/security',
+        'data' => $sandbox2 . '/data',
+    ],
+)]));
+
+check('identifiant normalisé', Users::normalizeLogin('  Fred  '), 'fred');
+check('identifiant valide', Users::validLogin('fred'), true);
+check('identifiant trop court refusé', Users::validLogin('ab'), false);
+check('identifiant avec espace refusé', Users::validLogin('fred eric'), false);
+check('identifiant avec chemin refusé', Users::validLogin('../fred'), false);
+check('rôles exposés', Users::ROLES, ['admin', 'manager']);
+
+$collA = Text::uuid();
+$collB = Text::uuid();
+$createdA = Users::create('Fred', 'Frédéric', Users::ADMIN, $collA);
+$createdB = Users::create('ami', 'Ami', Users::MANAGER, $collB);
+$userA = $createdA['user'];
+$userB = $createdB['user'];
+
+check('compte créé actif', $userA['active'], true);
+check('compte créé avec IA autorisée', $userA['ai_enabled'], true);
+check('mot de passe temporaire à changer', $userA['must_change_password'], true);
+check('mot de passe temporaire non stocké en clair', $userA['password_hash'] === $createdA['password'], false);
+check('mot de passe temporaire vérifiable', password_verify($createdA['password'], $userA['password_hash']), true);
+check('format du mot de passe temporaire', preg_match('/^[A-HJ-NP-Za-km-z2-9]{4}(-[A-HJ-NP-Za-km-z2-9]{4}){2}$/', $createdA['password']) === 1, true);
+check('identifiants de comptes distincts', $userA['id'] !== $userB['id'], true);
+check('rôle administrateur', $userA['role'], 'admin');
+check('rôle gestionnaire', $userB['role'], 'manager');
+check('compte relu par identifiant', Users::find($userA['id'])['login'] ?? null, 'fred');
+check('compte relu par login (casse ignorée)', Users::byLogin('FRED')['id'] ?? null, $userA['id']);
+check('login inconnu', Users::byLogin('inconnu'), null);
+
+$duplicate = '';
+try {
+    Users::create('fred', 'Autre', Users::MANAGER, Text::uuid());
+} catch (RuntimeException $error) {
+    $duplicate = $error->getMessage();
+}
+check('identifiant déjà pris refusé', $duplicate, 'Cet identifiant est déjà utilisé.');
+
+$badLogin = '';
+try {
+    Users::create('x', 'Court', Users::MANAGER, Text::uuid());
+} catch (RuntimeException $error) {
+    $badLogin = $error->getMessage();
+}
+checkTrue('identifiant invalide refusé', str_contains($badLogin, 'Identifiant invalide'));
+
+$badRole = '';
+try {
+    Users::create('valide', 'Rôle', 'proprietaire', Text::uuid());
+} catch (RuntimeException $error) {
+    $badRole = $error->getMessage();
+}
+check('rôle inconnu refusé', $badRole, 'Rôle invalide.');
+
+$badCollection = '';
+try {
+    Users::create('valide', 'Collection', Users::MANAGER, 'pas-un-uuid');
+} catch (RuntimeException $error) {
+    $badCollection = $error->getMessage();
+}
+check('collection invalide refusée', $badCollection, 'Collection invalide.');
+
+$chosenId = Text::uuid();
+$chosen = Users::create('migre', 'Migré', Users::ADMIN, Text::uuid(), $chosenId);
+check('identifiant imposé conservé', $chosen['user']['id'], $chosenId);
+$badId = '';
+try {
+    Users::create('migre2', 'Migré', Users::ADMIN, Text::uuid(), 'bad');
+} catch (RuntimeException $error) {
+    $badId = $error->getMessage();
+}
+check('identifiant imposé invalide refusé', $badId, 'Identifiant de compte invalide.');
+
+$view = Users::publicView($userA);
+check('vue publique sans hash', array_key_exists('password_hash', $view), false);
+check('vue publique sans époque de session', array_key_exists('session_epoch', $view), false);
+check('vue publique cohérente', $view['login'], 'fred');
+
+$collectionA = Collections::create('Collection de Fred', $userA['id'], $collA);
+check('collection enregistrée', Collections::find($collA)['name'] ?? null, 'Collection de Fred');
+check('collection liée à son propriétaire', $collectionA['owner_user_id'], $userA['id']);
+check('collection de B absente avant création', Collections::find($collB), null);
+check('identifiant de collection invalide ignoré', Collections::find('../users'), null);
+$collectionB = Collections::create('Collection de l\'ami', $userB['id'], $collB);
+check('collection B enregistrée', Collections::find($collB)['name'] ?? null, 'Collection de l\'ami');
+checkTrue('répertoire privé créé', is_dir($sandbox2 . '/collections/' . $collB . '/media/thumbs'));
+checkTrue('préférences de collection créées', is_file($sandbox2 . '/collections/' . $collB . '/settings.json'));
+check('deux collections enregistrées', count(Collections::all()), 2);
+
+// Isolation : chaque collection écrit dans son propre répertoire.
+Context::set($collA);
+Store::collection()->write(['albums' => [['id' => 'album-a', 'title' => 'Chez A']]]);
+check('collection A · album écrit', Store::collection()->read()['albums'][0]['id'], 'album-a');
+Context::set($collB);
+check('collection B · ne voit pas les albums de A', Store::collection()->read()['albums'] ?? [], []);
+Store::collection()->write(['albums' => [['id' => 'album-b', 'title' => 'Chez B']]]);
+check('collection B · album écrit', Store::collection()->read()['albums'][0]['id'], 'album-b');
+Context::set($collA);
+check('collection A · intacte après écriture chez B', Store::collection()->read()['albums'][0]['id'], 'album-a');
+check('fichier de A distinct de celui de B', Store::collection()->path() !== $sandbox2 . '/collections/' . $collB . '/albums.json', true);
+check('journal de consommation isolé par collection',
+    Store::inData('usage')->path() === $sandbox2 . '/collections/' . $collA . '/usage.json', true);
+
+$traversal = '';
+try {
+    Context::path('..');
+} catch (RuntimeException $error) {
+    $traversal = $error->getMessage();
+}
+check('segment de chemin dangereux refusé', $traversal, 'Chemin de collection invalide.');
+$traversal = '';
+try {
+    Context::path('media', '../../users.json');
+} catch (RuntimeException $error) {
+    $traversal = $error->getMessage();
+}
+check('traversée de répertoire refusée', $traversal, 'Chemin de collection invalide.');
+
+// Gestion des comptes : désactivation, IA, mot de passe.
+$epochBefore = (int) $userB['session_epoch'];
+$deactivated = Users::setActive($userB['id'], false);
+check('compte désactivé', $deactivated['active'], false);
+checkTrue('désactivation · époque de session incrémentée', (int) $deactivated['session_epoch'] > $epochBefore);
+$reactivated = Users::setActive($userB['id'], true);
+check('compte réactivé', $reactivated['active'], true);
+check('réactivation · époque inchangée', $reactivated['session_epoch'], $deactivated['session_epoch']);
+
+$noAi = Users::setAi($userB['id'], false);
+check('IA désactivée pour le compte', $noAi['ai_enabled'], false);
+check('IA réactivée pour le compte', Users::setAi($userB['id'], true)['ai_enabled'], true);
+
+$newHash = password_hash('Nouveau-Mot-De-Passe-1', PASSWORD_DEFAULT);
+$reset = Users::setPassword($userB['id'], $newHash, true);
+check('mot de passe réinitialisé', password_verify('Nouveau-Mot-De-Passe-1', $reset['password_hash']), true);
+check('réinitialisation · changement imposé', $reset['must_change_password'], true);
+checkTrue('réinitialisation · époque de session incrémentée', (int) $reset['session_epoch'] > (int) $reactivated['session_epoch']);
+check('changement volontaire · pas de changement imposé', Users::setPassword($userB['id'], $newHash, false)['must_change_password'], false);
+
+Users::recordLogin($userB['id']);
+checkTrue('date de connexion enregistrée', is_string(Users::find($userB['id'])['last_login_at'] ?? null));
+
+Users::delete($chosenId);
+check('compte supprimé', Users::find($chosenId), null);
+check('autres comptes conservés', count(Users::all()), 2);
+
+// Écritures concurrentes : 8 processus × 20 incréments dans le même fichier.
+$concurrentFile = $sandbox2 . '/concurrent.json';
+$script = VINYLE_ROOT . '/app/bootstrap.php';
+$worker = <<<'PHP'
+require $argv[1];
+$store = new Vinyle\Store($argv[2], $argv[3]);
+for ($i = 0; $i < 20; $i++) {
+    $store->mutate(static function (array $data): array {
+        $data['n'] = (int) ($data['n'] ?? 0) + 1;
+        return $data;
+    });
+}
+PHP;
+$workerFile = $sandbox2 . '/worker.php';
+file_put_contents($workerFile, "<?php\n" . $worker);
+$processes = [];
+for ($i = 0; $i < 8; $i++) {
+    $command = sprintf(
+        '%s %s %s %s',
+        escapeshellarg(PHP_BINARY),
+        escapeshellarg($workerFile),
+        escapeshellarg($script),
+        escapeshellarg($concurrentFile) . ' ' . escapeshellarg($sandbox2 . '/backups')
+    );
+    $pipes = [];
+    $process = proc_open($command, [1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes);
+    if (is_resource($process)) {
+        $processes[] = [$process, $pipes];
+    }
+}
+foreach ($processes as [$process, $pipes]) {
+    fclose($pipes[1]);
+    fclose($pipes[2]);
+    proc_close($process);
+}
+$concurrent = json_decode((string) @file_get_contents($concurrentFile), true);
+check('écritures concurrentes · aucune perte', $concurrent['n'] ?? null, 160);
+check('fichier concurrent · JSON valide', is_array($concurrent), true);
+
+Context::set(null);
+Config::load($originalConfig);
+removeTree($sandbox2);
 
 // --- Bilan ----------------------------------------------------------------
 

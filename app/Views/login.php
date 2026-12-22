@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 /** @var string|null $error */
 /** @var string $csrf */
+/** @var string $login */
 
 use Vinyle\Config;
 use Vinyle\View;
@@ -20,7 +21,7 @@ use Vinyle\View;
 <body class="layout-centered">
     <main class="login">
         <h1><?= View::escape(Config::get('app.name', 'Mes vinyles')) ?></h1>
-        <p class="muted">Accès réservé.</p>
+        <p class="muted">Accès réservé. Les comptes sont créés par l'administrateur.</p>
 
         <?php if ($error !== null): ?>
             <p class="alert" role="alert"><?= View::escape($error) ?></p>
@@ -28,9 +29,12 @@ use Vinyle\View;
 
         <form method="post" action="<?= View::escape(View::url('/login')) ?>" autocomplete="on">
             <input type="hidden" name="_csrf" value="<?= View::escape($csrf) ?>">
+            <label for="login">Identifiant</label>
+            <input id="login" name="login" type="text" required autofocus value="<?= View::escape($login) ?>"
+                   autocapitalize="off" autocorrect="off" spellcheck="false" autocomplete="username">
             <label for="password">Mot de passe</label>
-            <input id="password" name="password" type="password" required autofocus
-                   autocapitalize="off" autocorrect="off" spellcheck="false">
+            <input id="password" name="password" type="password" required
+                   autocomplete="current-password">
             <button type="submit" class="primary">Entrer</button>
         </form>
     </main>

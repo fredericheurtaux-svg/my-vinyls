@@ -29,38 +29,73 @@ final class Store
         }
     }
 
+    private static function keep(): int
+    {
+        return (int) Config::get('storage.keep_backups', 30);
+    }
+
+    private static function globalBackups(string $sub): string
+    {
+        return Config::path('backups') . '/' . $sub;
+    }
+
+    /** Comptes (`var/users.json`). */
+    public static function users(): self
+    {
+        return new self(
+            Config::path('var') . '/users.json',
+            self::globalBackups('accounts'),
+            20,
+        );
+    }
+
+    /** Collections (`var/collections.json`). */
+    public static function collections(): self
+    {
+        return new self(
+            Config::path('var') . '/collections.json',
+            self::globalBackups('accounts'),
+            20,
+        );
+    }
+
+    /** Limitation des tentatives de connexion (`var/security/attempts.json`). */
+    public static function security(): self
+    {
+        $dir = Config::path('security');
+
+        return new self($dir . '/attempts.json', $dir . '/backups', 10);
+    }
+
+    /** Albums de la collection courante (résolue depuis la session). */
     public static function collection(): self
     {
-        return new self(
-            Config::path('data') . '/collection.json',
-            Config::path('backups'),
-            (int) Config::get('storage.keep_backups', 30),
-        );
+        return new self(Context::path() . '/albums.json', Context::path('backups'), self::keep());
     }
 
+    /** Préférences de la collection courante. */
+    public static function settings(): self
+    {
+        $dir = Context::path();
+
+        return new self($dir . '/settings.json', Context::path('backups'), 10);
+    }
+
+    /** Fichier JSON de la collection courante (`usage.json`, …). */
     public static function inData(string $name): self
     {
-        return new self(
-            Config::path('data') . '/' . $name . '.json',
-            Config::path('backups'),
-            (int) Config::get('storage.keep_backups', 30),
-        );
+        $safe = preg_replace('/[^a-z0-9-]/i', '', $name);
+        $dir = Context::path();
+
+        return new self($dir . '/' . $safe . '.json', Context::path('backups'), self::keep());
     }
 
-    public static function attempts(): self
-    {
-        return self::inData('auth-attempts');
-    }
-
+    /** État d'un import de la collection courante. */
     public static function import(string $importId): self
     {
         $safe = preg_replace('/[^a-z0-9-]/i', '', $importId);
 
-        return new self(
-            Config::path('imports') . '/' . $safe . '.json',
-            Config::path('backups'),
-            (int) Config::get('storage.keep_backups', 30),
-        );
+        return new self(Context::path('imports') . '/' . $safe . '.json', Context::path('backups'), self::keep());
     }
 
     public function path(): string
