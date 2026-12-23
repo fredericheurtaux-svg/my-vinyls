@@ -32,6 +32,7 @@ return [
         'originals' => $root . '/var/media/originals',
         'covers' => $root . '/var/media/covers',
         'thumbs' => $root . '/var/media/thumbs',
+        // V1 multi-collections : facultatifs, déduits de `var` s'ils sont absents
         'collections' => $root . '/var/collections',
         'security' => $root . '/var/security',
         'logs' => $root . '/var/logs',
