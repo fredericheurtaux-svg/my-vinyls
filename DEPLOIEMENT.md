@@ -318,6 +318,16 @@ Fichiers nouveaux ou modifiés : `index.php`, `app/{Auth,Store,Config,Response,M
 racine de l'application. La migration est reproductible : une seconde exécution
 avec `--apply` s'arrête sans rien écraser.
 
+**Sans `var/users.json`, aucune connexion n'est possible** : la V1 authentifie
+uniquement les comptes de ce fichier, créé par la migration. La page de
+connexion l'indique désormais (HTTP 503) et `php bin/doctor.php` signale
+`FAIL Comptes`. Vérifier dans l'ordre :
+
+```bash
+php bin/doctor.php
+php bin/migrate-v1.php --login=fred --name="Frédéric" --collection="Ma collection"
+```
+
 1. **Sauvegarder** `var/` et `config/config.php` (copie locale ou archive).
    La migration crée aussi sa propre sauvegarde dans
    `var/backups/migration-<horodatage>/` (`MANIFEST.json` + anciens fichiers).

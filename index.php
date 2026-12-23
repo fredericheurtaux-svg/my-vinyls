@@ -67,6 +67,14 @@ if (str_starts_with($path, '/media/')) {
 
 // --- Connexion --------------------------------------------------------------
 if ($path === '/login' || ($path === '/' && !Auth::check())) {
+    if (Users::all() === []) {
+        Response::html(View::render('login', [
+            'error' => 'Aucun compte configuré sur ce serveur : la migration V1 n\'a pas encore été exécutée (php bin/migrate-v1.php --apply).',
+            'csrf' => Csrf::token(),
+            'login' => '',
+        ]), 503);
+    }
+
     if ($method === 'POST') {
         $login = Users::normalizeLogin((string) ($_POST['login'] ?? ''));
         $token = is_string($_POST['_csrf'] ?? null) ? $_POST['_csrf'] : null;
