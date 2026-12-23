@@ -33,6 +33,8 @@ final class Auth
         ini_set('session.cookie_httponly', '1');
 
         $lifetime = max(1, (int) Config::get('auth.lifetime_minutes', 43200)) * 60;
+        // Sans cela, le ramasse-miettes de PHP supprime la session au bout de 24 min.
+        ini_set('session.gc_maxlifetime', (string) $lifetime);
         session_name((string) Config::get('auth.session_name', 'vinyles_session'));
         session_set_cookie_params([
             'lifetime' => $lifetime,
@@ -41,7 +43,12 @@ final class Auth
             'httponly' => true,
             'samesite' => 'Lax',
         ]);
-        session_start();
+        if (!@session_start()) {
+            Log::error('Session indisponible', [
+                'save_path' => (string) ini_get('session.save_path'),
+                'writable' => is_writable((string) (ini_get('session.save_path') ?: sys_get_temp_dir())),
+            ]);
+        }
     }
 
     /** @return array<string, mixed>|null compte authentifié, ou null */

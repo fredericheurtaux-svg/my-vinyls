@@ -265,6 +265,22 @@ En cas de page blanche : consulter `var/logs/app.log` et `var/logs/php.log` (les
 erreurs ne sont jamais affichées en production), puis passer `'debug' => true`
 dans `config/config.php` pour afficher l'erreur le temps du diagnostic.
 
+### Diagnostic automatique
+
+`php bin/doctor.php` (en SSH, depuis la racine du site) vérifie en une fois :
+version de PHP, extensions, `base_path`, existence et droits d'écriture des
+dossiers privés, comptes et collections, administrateur actif, tentatives de
+connexion verrouillées, écriture réelle d'une session PHP, détection HTTPS et
+présence de la clé API (jamais affichée). Le script n'écrit rien dans les
+données ; il sort avec le code 1 si un contrôle bloquant échoue.
+
+Les refus de connexion sont journalisés dans `var/logs/app.log` :
+`WARN Connexion refusée {"login":"…","raison":"mot de passe incorrect|compte inconnu|compte désactivé|collection introuvable"}`
+puis, en cas de succès, `INFO Connexion réussie {"login":"…","collection":"…"}`.
+Si le journal montre une connexion réussie suivie d'un retour à `/login`, la
+session PHP n'est pas conservée (voir « Écriture de session » dans le
+diagnostic).
+
 ## 9. Mise à jour
 
 Téléverser uniquement les fichiers modifiés (`mirror -R` sans `--delete` ne

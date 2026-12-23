@@ -52,6 +52,7 @@ Contrôles :
 ```bash
 php bin/test.php                 # tests unitaires, aucun appel réseau
 php bin/verify.php photo.jpg p1024   # reconnaissance réelle sur une image
+php bin/doctor.php               # diagnostic de l'installation (sans secret)
 php -l app/Api.php               # lint d'un fichier
 ```
 
@@ -140,6 +141,7 @@ Règles tenues :
 | `app/Views/*.php` | gabarits (coquille SPA, connexion, mot de passe, administration, 404) |
 | `config/config.php` | configuration réelle (hors versionnement) |
 | `bin/{serve.sh,verify.php,test.php,password.php}` | outils de développement |
+| `bin/doctor.php` | diagnostic de l'installation : PHP, extensions, dossiers, comptes, sessions, HTTPS, clé API |
 | `bin/migrate-v1.php` | migration vers le stockage multi-collections (`--apply`, `--rollback=<id>`) |
 | `.htaccess` | routage Apache, refus des dossiers privés, en-têtes, cache des assets |
 | `deploy/` | modèle `.user.ini` pour Infomaniak |
