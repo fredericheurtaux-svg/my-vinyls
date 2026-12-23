@@ -35,6 +35,12 @@ final class Log
     }
 
     /** @param array<string, mixed> $context */
+    public static function info(string $message, array $context = []): void
+    {
+        self::write('info', $message, $context);
+    }
+
+    /** @param array<string, mixed> $context */
     public static function warn(string $message, array $context = []): void
     {
         self::write('warn', $message, $context);

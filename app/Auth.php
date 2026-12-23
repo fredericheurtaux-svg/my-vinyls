@@ -68,6 +68,15 @@ final class Auth
             && Collections::find($user['collection_id']) !== null;
 
         if (!$valid) {
+            Log::warn('Session invalidée', [
+                'raison' => match (true) {
+                    $user === null => 'compte inexistant',
+                    ($user['active'] ?? false) !== true => 'compte désactivé',
+                    (int) ($user['session_epoch'] ?? 0) !== (int) ($state['epoch'] ?? -1) => 'époque de session obsolète',
+                    $user['collection_id'] !== ($state['collection_id'] ?? null) => 'collection différente',
+                    default => 'collection introuvable',
+                },
+            ]);
             self::clearSession();
 
             return null;
@@ -135,16 +144,23 @@ final class Auth
         if ($user === null) {
             // Comparaison factice pour lisser le temps de réponse.
             password_verify($password, '$2y$10$usesomesillystringfore7hnbRJHxXVLeakoG8K30oukPsA.ztMG');
+            Log::warn('Connexion refusée', ['login' => $login, 'raison' => 'compte inconnu']);
 
             return null;
         }
         if (!password_verify($password, (string) ($user['password_hash'] ?? ''))) {
+            Log::warn('Connexion refusée', ['login' => $login, 'raison' => 'mot de passe incorrect']);
+
             return null;
         }
         if (($user['active'] ?? false) !== true) {
+            Log::warn('Connexion refusée', ['login' => $login, 'raison' => 'compte désactivé']);
+
             return null;
         }
         if (!Context::valid($user['collection_id'] ?? null) || Collections::find((string) $user['collection_id']) === null) {
+            Log::warn('Connexion refusée', ['login' => $login, 'raison' => 'collection introuvable']);
+
             return null;
         }
 
@@ -166,6 +182,7 @@ final class Auth
         ];
         Csrf::rotate();
         Users::recordLogin((string) $user['id']);
+        Log::info('Connexion réussie', ['login' => $user['login'] ?? null, 'collection' => $user['collection_id'] ?? null]);
         self::refresh();
     }
 

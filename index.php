@@ -71,12 +71,16 @@ if ($path === '/login' || ($path === '/' && !Auth::check())) {
         $login = Users::normalizeLogin((string) ($_POST['login'] ?? ''));
         $token = is_string($_POST['_csrf'] ?? null) ? $_POST['_csrf'] : null;
         $data = ['error' => null, 'csrf' => Csrf::token(), 'login' => $login];
+        // array_merge (et non `+`) : le message doit écraser la clé `error` existante.
+        $fail = static function (string $message, int $status) use ($data): never {
+            Response::html(View::render('login', array_merge($data, ['error' => $message])), $status);
+        };
 
         if (!Csrf::valid($token)) {
-            Response::html(View::render('login', $data + ['error' => 'Session expirée, recommencez.']), 419);
+            $fail('Session expirée, recommencez.', 419);
         }
         if (Auth::locked($login)) {
-            Response::html(View::render('login', $data + ['error' => 'Trop de tentatives. Réessayez dans quelques minutes.']), 429);
+            $fail('Trop de tentatives. Réessayez dans quelques minutes.', 429);
         }
 
         $user = Auth::attempt($login, (string) ($_POST['password'] ?? ''));
@@ -87,7 +91,7 @@ if ($path === '/login' || ($path === '/' && !Auth::check())) {
         }
 
         Auth::recordFailure($login);
-        Response::html(View::render('login', $data + ['error' => 'Identifiant ou mot de passe incorrect.']), 401);
+        $fail('Identifiant ou mot de passe incorrect.', 401);
     }
 
     if (Auth::check()) {
@@ -199,18 +203,22 @@ if ($path === '/password') {
         $confirm = (string) ($_POST['confirm'] ?? '');
         $current = $data['mustChange'] ? null : (string) ($_POST['current'] ?? '');
 
+        $fail = static function (string $message, int $status) use ($data): never {
+            Response::html(View::render('password', array_merge($data, ['error' => $message])), $status);
+        };
+
         if (!Csrf::valid($token)) {
-            Response::html(View::render('password', $data + ['error' => 'Session expirée, recommencez.']), 419);
+            $fail('Session expirée, recommencez.', 419);
         }
         if ($new !== $confirm) {
-            Response::html(View::render('password', $data + ['error' => 'Les deux mots de passe ne correspondent pas.']), 422);
+            $fail('Les deux mots de passe ne correspondent pas.', 422);
         }
 
         try {
             Auth::changePassword($current, $new);
             Response::redirect('/');
         } catch (RuntimeException $error) {
-            Response::html(View::render('password', $data + ['error' => $error->getMessage()]), 422);
+            $fail($error->getMessage(), 422);
         }
     }
 
