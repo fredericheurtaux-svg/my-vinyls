@@ -214,6 +214,15 @@
 
     function render() {
         const grid = $('#grid');
+
+        // Un filtre devenu sans objet (plus rien à valider, plus rien à valoriser)
+        // est levé : sinon la grille reste vide alors que son bouton a disparu.
+        const pending = state.albums.filter((album) => album.status !== 'validated').length;
+        const valued = state.albums.filter((album) => valueOf(album) !== null).length;
+        const unvalued = state.albums.length - valued;
+        if (pending === 0) state.pendingOnly = false;
+        if (unvalued === 0) state.unvaluedOnly = false;
+
         const albums = visibleAlbums();
 
         grid.className = state.view === 'list' ? 'grid list' : 'grid';
@@ -232,21 +241,18 @@
         const total = state.counters.total || state.albums.length;
         $('#count').textContent = total === 1 ? '1 vinyle' : `${number.format(total)} vinyles`;
 
-        const pending = state.counters.pending || 0;
         const chip = $('#filter-pending');
         chip.hidden = pending === 0;
         chip.textContent = `${pending} à valider`;
         chip.classList.toggle('is-active', state.pendingOnly);
 
-        const valued = state.albums.filter((album) => valueOf(album) !== null).length;
         const valueChip = $('#filter-value');
         valueChip.hidden = valued === 0;
         valueChip.classList.toggle('is-active', state.sort === 'value');
         $('#value-dir').textContent = state.valueDir < 0 ? '↓' : '↑';
 
-        const unvalued = state.albums.length - valued;
         const unvaluedChip = $('#filter-unvalued');
-        unvaluedChip.hidden = valued === 0;
+        unvaluedChip.hidden = valued === 0 || unvalued === 0;
         unvaluedChip.textContent = `Non valorisés · ${number.format(unvalued)}`;
         unvaluedChip.classList.toggle('is-active', state.unvaluedOnly);
 
@@ -1668,6 +1674,13 @@
 
     async function bootApp() {
         wire();
+        // Le navigateur peut restaurer le champ de recherche sans émettre d'événement
+        // (retour arrière, rechargement) : on repart de la valeur réellement affichée.
+        const search = $('#search');
+        if (search.value !== '') {
+            state.query = search.value;
+            $('#clear-search').hidden = false;
+        }
         render();
         try {
             const meta = await request('/api/meta');
