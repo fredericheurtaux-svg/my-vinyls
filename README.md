@@ -155,7 +155,7 @@ Règles tenues :
 | `vendor/phpmailer/` | V3 : bibliothèque SMTP embarquée (PHPMailer 6.9.3, licence LGPL, aucun Composer requis sur l'hébergement) |
 | `assets/share.js` | V3 : page « Partage » (inviter, renvoyer, annuler, retirer un lecteur) |
 | `bin/backup-media.php` | archive périodique des médias par collection (`--dry-run`, `--no-originals`, `--collection=<uuid>`, `--keep=<n>`) |
-| `bin/deploy.sh` | déploiement SFTP via `lftp` (`--only <fichier>`, `--dry-run`) ; `var/` et `config/config.php` jamais envoyés |
+| `bin/deploy.sh` | déploiement SFTP via `lftp` (`--only <fichier>`, `--dry-run`, `--check`) ; `var/` et `config/config.php` jamais envoyés |
 | `.htaccess` | routage Apache, refus des dossiers privés, en-têtes, cache des assets |
 | `deploy/` | modèle `.user.ini` pour Infomaniak |
 | `DEPLOIEMENT.md` | procédure Infomaniak par SFTP |

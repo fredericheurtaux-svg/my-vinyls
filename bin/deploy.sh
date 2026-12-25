@@ -6,6 +6,7 @@
 #     ./bin/deploy.sh                      # miroir complet (var/ et config/config.php exclus)
 #   ... ./bin/deploy.sh --only index.php   # un seul fichier (répétable)
 #   ... ./bin/deploy.sh --dry-run          # affiche le script lftp sans se connecter
+#   ... ./bin/deploy.sh --check            # contrôle HTTP seul (login, share) puis sort
 #
 # var/ et config/config.php ne sont jamais envoyés : ils contiennent les comptes,
 # les collections, les photos et les secrets, et doivent rester intacts.
@@ -19,6 +20,7 @@ PASS="${PASS:?PASS manquant (mot de passe SFTP)}"
 REMOTE="${REMOTE:-/}"
 
 DRY_RUN=0
+CHECK=0
 ONLY_COUNT=0
 ONLY=()
 
@@ -34,6 +36,10 @@ while [ $# -gt 0 ]; do
             DRY_RUN=1
             shift
             ;;
+        --check)
+            CHECK=1
+            shift
+            ;;
         -h|--help)
             sed -n '2,14p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
             exit 0
@@ -44,6 +50,22 @@ while [ $# -gt 0 ]; do
             ;;
     esac
 done
+
+if [ "$CHECK" -eq 1 ]; then
+    if [ "$ONLY_COUNT" -ne 0 ]; then
+        echo "--check ne se combine pas avec --only" >&2
+        exit 2
+    fi
+    for path in /login /share; do
+        code="$(curl -s -o /dev/null -w '%{http_code}' -m 15 "https://$SITE$path" || echo 000)"
+        echo "$path -> HTTP $code"
+        case "$code" in
+            200|302) ;;
+            *) echo "Contrôle KO sur $path (500 : voir var/logs/app.log sur le serveur)" >&2; exit 1 ;;
+        esac
+    done
+    exit 0
+fi
 
 for file in ${ONLY[@]+"${ONLY[@]}"}; do
     if [ ! -f "$ROOT/$file" ]; then

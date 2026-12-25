@@ -139,6 +139,7 @@ export SITE='exemple.ch' USER='moncompte' PASS='mon-mot-de-passe-sftp' REMOTE='/
 ./bin/deploy.sh                     # miroir complet
 ./bin/deploy.sh --only index.php    # un seul fichier (répétable)
 ./bin/deploy.sh --dry-run           # montre le script lftp sans se connecter
+./bin/deploy.sh --check             # contrôle HTTP : /login 200, /share 302 (jamais 500)
 ```
 
 `var/` est exclu : il doit rester intact d'un déploiement à l'autre (comptes,
