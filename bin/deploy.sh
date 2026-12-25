@@ -8,15 +8,22 @@
 #   ... ./bin/deploy.sh --dry-run          # affiche le script lftp sans se connecter
 #   ... ./bin/deploy.sh --check            # contrôle HTTP seul (login, share) puis sort
 #
+# Les variables SITE/USER/PASS/REMOTE peuvent aussi être placées dans
+# .env.deploy à la racine (fichier ignoré par git) au lieu d'être saisies.
+#
 # var/ et config/config.php ne sont jamais envoyés : ils contiennent les comptes,
 # les collections, les photos et les secrets, et doivent rester intacts.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
-SITE="${SITE:?SITE manquant (domaine Infomaniak)}"
-USER="${USER:?USER manquant (compte SFTP)}"
-PASS="${PASS:?PASS manquant (mot de passe SFTP)}"
+# Identifiants locaux non versionnés (voir .env.deploy.example).
+if [ -f "$ROOT/.env.deploy" ]; then
+    # shellcheck disable=SC1091
+    . "$ROOT/.env.deploy"
+fi
+
+SITE="${SITE:-}"
 REMOTE="${REMOTE:-/}"
 
 DRY_RUN=0
@@ -50,6 +57,8 @@ while [ $# -gt 0 ]; do
             ;;
     esac
 done
+
+[ -n "$SITE" ] || { echo "SITE manquant (domaine Infomaniak)" >&2; exit 1; }
 
 if [ "$CHECK" -eq 1 ]; then
     if [ "$ONLY_COUNT" -ne 0 ]; then
@@ -111,6 +120,9 @@ if [ "$DRY_RUN" -eq 1 ]; then
     cat "$SCRIPT"
     exit 0
 fi
+
+[ -n "${USER:-}" ] || { echo "USER manquant (compte SFTP)" >&2; exit 1; }
+[ -n "${PASS:-}" ] || { echo "PASS manquant (mot de passe SFTP)" >&2; exit 1; }
 
 if ! command -v lftp >/dev/null 2>&1; then
     echo "lftp introuvable. Installez-le : brew install lftp" >&2
