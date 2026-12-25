@@ -7,6 +7,7 @@
 #   ... ./bin/deploy.sh --only index.php   # un seul fichier (répétable)
 #   ... ./bin/deploy.sh --dry-run          # affiche le script lftp sans se connecter
 #   ... ./bin/deploy.sh --check            # contrôle HTTP seul (login, share) puis sort
+#                                          # (hôte contrôlé : CHECK_HOST, défaut vinyles.heurtaux.me)
 #
 # Les variables SITE/USER/PASS/REMOTE peuvent aussi être placées dans
 # .env.deploy à la racine (fichier ignoré par git) au lieu d'être saisies.
@@ -65,8 +66,9 @@ if [ "$CHECK" -eq 1 ]; then
         echo "--check ne se combine pas avec --only" >&2
         exit 2
     fi
+    host="${CHECK_HOST:-vinyles.heurtaux.me}"
     for path in /login /share; do
-        code="$(curl -s -o /dev/null -w '%{http_code}' -m 15 "https://$SITE$path" || echo 000)"
+        code="$(curl -s -o /dev/null -w '%{http_code}' -m 15 "https://$host$path" || echo 000)"
         echo "$path -> HTTP $code"
         case "$code" in
             200|302) ;;
@@ -134,4 +136,4 @@ if ! command -v lftp >/dev/null 2>&1; then
     exit 1
 fi
 
-lftp -u "$USER","$PASS" "$SITE" -f "$SCRIPT"
+lftp -u "$USER","$PASS" "$SITE" < "$SCRIPT"
