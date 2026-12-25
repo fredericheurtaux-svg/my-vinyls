@@ -231,6 +231,8 @@ final class Admin
         $collection = $valid ? Collections::find($collectionId) : null;
         $view = Users::publicView($user);
         $view['collection_name'] = (string) ($collection['name'] ?? '');
+        $view['email'] = (string) ($user['email'] ?? '');
+        $view['email_verified'] = !empty($user['email_verified_at']);
         $view['is_self'] = ($view['id'] ?? null) === Auth::id();
         $view['albums'] = $valid ? self::albumCount($collectionId) : 0;
         $view['storage'] = $valid ? Account::storage($collectionId) : ['bytes' => 0, 'used_mb' => 0.0, 'files' => 0];

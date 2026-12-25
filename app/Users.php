@@ -42,15 +42,40 @@ final class Users
         return null;
     }
 
-    /** @return array<string, mixed>|null */
+    /**
+     * Retrouve un compte par son identifiant de connexion (login) ou, à défaut,
+     * par son adresse e-mail associée (V3).
+     *
+     * @return array<string, mixed>|null
+     */
     public static function byLogin(string $login): ?array
     {
         $login = self::normalizeLogin($login);
         if ($login === '') {
             return null;
         }
+        $byEmail = null;
         foreach (self::all() as $user) {
             if (($user['login'] ?? null) === $login) {
+                return $user;
+            }
+            if ($byEmail === null && self::normalizeEmail((string) ($user['email'] ?? '')) === $login) {
+                $byEmail = $user;
+            }
+        }
+
+        return $byEmail;
+    }
+
+    /** @return array<string, mixed>|null */
+    public static function byEmail(string $email): ?array
+    {
+        $email = self::normalizeEmail($email);
+        if ($email === '') {
+            return null;
+        }
+        foreach (self::all() as $user) {
+            if (self::normalizeEmail((string) ($user['email'] ?? '')) === $email) {
                 return $user;
             }
         }
@@ -63,8 +88,31 @@ final class Users
         return mb_strtolower(trim($login), 'UTF-8');
     }
 
+    public static function normalizeEmail(string $email): string
+    {
+        return mb_strtolower(trim($email), 'UTF-8');
+    }
+
+    public static function validEmail(string $email): bool
+    {
+        $normalized = self::normalizeEmail($email);
+
+        return $normalized !== ''
+            && strlen($normalized) <= 190
+            && filter_var($normalized, FILTER_VALIDATE_EMAIL) !== false;
+    }
+
+    /**
+     * Un identifiant de connexion est soit un login historique, soit une
+     * adresse e-mail (nouveaux comptes créés par invitation).
+     */
     public static function validLogin(string $login): bool
     {
+        $login = self::normalizeLogin($login);
+        if (str_contains($login, '@')) {
+            return self::validEmail($login);
+        }
+
         return preg_match('/^[a-z0-9][a-z0-9._-]{2,39}$/', $login) === 1;
     }
 
@@ -97,6 +145,8 @@ final class Users
             'id' => $id,
             'login' => $login,
             'display_name' => $displayName,
+            'email' => null,
+            'email_verified_at' => null,
             'role' => $role,
             'password_hash' => password_hash($password, PASSWORD_DEFAULT),
             'must_change_password' => true,
@@ -115,7 +165,8 @@ final class Users
             $data['version'] = 1;
             $data['users'] ??= [];
             foreach ($data['users'] as $existing) {
-                if (($existing['login'] ?? null) === $user['login']) {
+                if (($existing['login'] ?? null) === $user['login']
+                    || self::normalizeEmail((string) ($existing['email'] ?? '')) === $user['login']) {
                     throw new RuntimeException('Cet identifiant est déjà utilisé.');
                 }
             }
@@ -126,6 +177,134 @@ final class Users
         });
 
         return ['user' => $user, 'password' => $password];
+    }
+
+    /**
+     * Crée un compte sans collection propre (V3) : son accès provient
+     * exclusivement de ses autorisations de lecture sur des collections.
+     *
+     * @return array<string, mixed>
+     */
+    public static function register(string $login, string $displayName, string $role, string $passwordHash, ?string $email = null, bool $emailVerified = true): array
+    {
+        $login = self::normalizeLogin($login);
+        if (str_contains($login, '@')) {
+            if (!self::validEmail($login)) {
+                throw new RuntimeException('Adresse e-mail invalide.');
+            }
+        } elseif (!self::validLogin($login)) {
+            throw new RuntimeException('Identifiant invalide (3 à 40 caractères : lettres, chiffres, point, tiret, souligné).');
+        }
+        if (!in_array($role, self::ROLES, true)) {
+            throw new RuntimeException('Rôle invalide.');
+        }
+        $email = $email === null ? $login : self::normalizeEmail($email);
+        if ($email === '' || !self::validEmail($email)) {
+            throw new RuntimeException('Adresse e-mail invalide.');
+        }
+        $displayName = Text::clean($displayName, 80) ?? ucfirst((string) strstr($login, '@', true) ?: $login);
+        $now = Text::nowIso();
+
+        $user = [
+            'id' => Text::uuid(),
+            'login' => $login,
+            'display_name' => $displayName,
+            'email' => $email,
+            'email_verified_at' => $emailVerified ? $now : null,
+            'role' => $role,
+            'password_hash' => $passwordHash,
+            'must_change_password' => false,
+            'active' => true,
+            'ai_enabled' => true,
+            'quotas' => Quota::defaults(),
+            'preferences' => self::cleanPreferences([]),
+            'collection_id' => null,
+            'session_epoch' => 1,
+            'created_at' => $now,
+            'updated_at' => $now,
+            'last_login_at' => null,
+        ];
+
+        Store::users()->mutate(static function (array $data) use ($user): array {
+            $data['version'] = 1;
+            $data['users'] ??= [];
+            foreach ($data['users'] as $existing) {
+                if (($existing['login'] ?? null) === $user['login']) {
+                    throw new RuntimeException('Cet identifiant est déjà utilisé.');
+                }
+                if (self::normalizeEmail((string) ($existing['email'] ?? '')) === $user['email']
+                    || ($existing['login'] ?? null) === $user['email']) {
+                    throw new RuntimeException('Cette adresse e-mail est déjà utilisée.');
+                }
+            }
+            $data['users'][] = $user;
+            $data['updated_at'] = $user['created_at'];
+
+            return $data;
+        });
+
+        return $user;
+    }
+
+    /**
+     * Associe une adresse e-mail à un compte existant. Toute nouvelle adresse
+     * reste non vérifiée jusqu'à l'ouverture du lien envoyé par e-mail.
+     *
+     * @return array<string, mixed>|null
+     */
+    public static function setEmail(string $id, ?string $email): ?array
+    {
+        $email = $email === null ? '' : self::normalizeEmail($email);
+        if ($email !== '' && !self::validEmail($email)) {
+            throw new RuntimeException('Adresse e-mail invalide.');
+        }
+        $result = null;
+
+        Store::users()->mutate(static function (array $data) use ($id, $email, &$result): array {
+            $data['users'] ??= [];
+            foreach ($data['users'] as $other) {
+                if (!is_array($other) || ($other['id'] ?? null) === $id) {
+                    continue;
+                }
+                if ($email !== '' && (self::normalizeEmail((string) ($other['email'] ?? '')) === $email || ($other['login'] ?? null) === $email)) {
+                    throw new RuntimeException('Cette adresse e-mail est déjà utilisée.');
+                }
+            }
+            foreach ($data['users'] as $index => $user) {
+                if (!is_array($user) || ($user['id'] ?? null) !== $id) {
+                    continue;
+                }
+                if (($user['login'] ?? null) === $email && $email !== '') {
+                    throw new RuntimeException('Cette adresse e-mail est déjà utilisée.');
+                }
+                $previous = self::normalizeEmail((string) ($user['email'] ?? ''));
+                $user['email'] = $email === '' ? null : $email;
+                if ($email !== $previous) {
+                    $user['email_verified_at'] = null;
+                }
+                $user['updated_at'] = Text::nowIso();
+                $data['users'][$index] = $user;
+                $data['updated_at'] = $user['updated_at'];
+                $result = $user;
+                break;
+            }
+
+            return $data;
+        });
+
+        return $result;
+    }
+
+    /** @return array<string, mixed>|null */
+    public static function verifyEmail(string $id): ?array
+    {
+        return self::update($id, static function (array $user): array {
+            if (self::normalizeEmail((string) ($user['email'] ?? '')) !== '' && ($user['email_verified_at'] ?? null) === null) {
+                $user['email_verified_at'] = Text::nowIso();
+            }
+
+            return $user;
+        });
     }
 
     /** @return array<string, mixed>|null */

@@ -163,6 +163,58 @@ try {
     $report('FAIL', 'Fichier de sécurité', $error->getMessage());
 }
 
+// 6 bis. V3 : partage des collections, messagerie, jetons.
+try {
+    $permissions = \Vinyle\Permissions::all();
+    $check(is_file($paths['var'] . '/permissions.json'), 'permissions.json', count($permissions) . ' autorisation(s)');
+    $managers = [];
+    foreach ($permissions as $entry) {
+        if (($entry['role'] ?? null) === \Vinyle\Permissions::MANAGER) {
+            $managers[(string) ($entry['collection_id'] ?? '')] = true;
+        }
+    }
+    $orphans = [];
+    foreach ($collections as $collection) {
+        $collectionId = (string) ($collection['id'] ?? '');
+        $ownerId = (string) ($collection['owner_user_id'] ?? '');
+        if (!isset($managers[$collectionId]) && $ownerId !== '' && \Vinyle\Users::find($ownerId) !== null) {
+            $orphans[] = (string) ($collection['name'] ?? $collectionId);
+        }
+    }
+    $report(
+        $orphans === [] ? 'OK' : 'WARN',
+        'Gestionnaires',
+        $orphans === [] ? 'chaque collection a un gestionnaire' : 'gestionnaire implicite non matérialisé : ' . implode(', ', $orphans) . ' (php bin/migrate-v3.php --apply)',
+    );
+    $invitations = \Vinyle\Store::invitations()->read()['invitations'] ?? [];
+    $pendingInvites = 0;
+    foreach (is_array($invitations) ? $invitations : [] as $entry) {
+        if (is_array($entry) && ($entry['status'] ?? '') === \Vinyle\Invitations::PENDING) {
+            $pendingInvites++;
+        }
+    }
+    $report('INFO', 'Invitations', $pendingInvites . ' en attente');
+    $tokens = \Vinyle\Store::tokens()->read()['tokens'] ?? [];
+    $report('INFO', 'Jetons à usage unique', count(is_array($tokens) ? $tokens : []) . ' jeton(s)');
+} catch (Throwable $error) {
+    $report('FAIL', 'Partage V3', $error->getMessage());
+}
+
+$phpmailer = $root . '/vendor/phpmailer/PHPMailer.php';
+$check(is_file($phpmailer), 'PHPMailer', is_file($phpmailer) ? 'vendor/phpmailer présent' : 'absent');
+$mailConfig = \Vinyle\Mail::config();
+$mailHost = trim((string) ($mailConfig['host'] ?? ''));
+$mailFrom = \Vinyle\Mail::fromAddress();
+$mailTransport = (string) ($mailConfig['transport'] ?? 'auto');
+if ($mailTransport === 'null') {
+    $report('WARN', 'Messagerie', 'transport null (aucun e-mail envoyé)');
+} elseif ($mailTransport === 'smtp' || $mailHost !== '' || $mailFrom !== '') {
+    $check($mailHost !== '' && $mailFrom !== '', 'Messagerie', $mailHost . ':' . (int) ($mailConfig['port'] ?? 465) . ' / ' . ($mailFrom !== '' ? $mailFrom : 'expéditeur vide'));
+} else {
+    $report('INFO', 'Messagerie', 'non configurée (invitations : lien affiché manuellement)');
+}
+$report('INFO', 'URL publique e-mails', (string) (\Vinyle\Mail::publicUrl() ?: 'déduite de la requête'));
+
 // 7. Sessions PHP.
 $savePath = (string) ini_get('session.save_path');
 $sessionPath = $savePath !== '' ? rtrim(explode(';', $savePath)[0], ';') : sys_get_temp_dir();

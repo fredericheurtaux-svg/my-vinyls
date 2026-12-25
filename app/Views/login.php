@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 /** @var string|null $error */
+/** @var string|null $notice */
 /** @var string $csrf */
 /** @var string $login */
 
@@ -26,10 +27,13 @@ use Vinyle\View;
         <?php if ($error !== null): ?>
             <p class="alert" role="alert"><?= View::escape($error) ?></p>
         <?php endif; ?>
+        <?php if ($notice !== null): ?>
+            <p class="notice" role="status"><?= View::escape($notice) ?></p>
+        <?php endif; ?>
 
         <form method="post" action="<?= View::escape(View::url('/login')) ?>" autocomplete="on">
             <input type="hidden" name="_csrf" value="<?= View::escape($csrf) ?>">
-            <label for="login">Identifiant</label>
+            <label for="login">Identifiant ou adresse e-mail</label>
             <input id="login" name="login" type="text" required autofocus value="<?= View::escape($login) ?>"
                    autocapitalize="off" autocorrect="off" spellcheck="false" autocomplete="username">
             <label for="password">Mot de passe</label>
@@ -37,6 +41,7 @@ use Vinyle\View;
                    autocomplete="current-password">
             <button type="submit" class="primary">Entrer</button>
         </form>
+        <p class="muted"><a href="<?= View::escape(View::url('/forgot')) ?>">Mot de passe oublié ?</a></p>
     </main>
 </body>
 </html>

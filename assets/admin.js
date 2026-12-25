@@ -148,6 +148,8 @@
         const parts = [];
         parts.push(user.role === 'admin' ? 'Administrateur' : 'Gestionnaire');
         parts.push('Collection : ' + (user.collection_name || '—'));
+        if (user.email) parts.push('E-mail : ' + user.email + (user.email_verified ? ' (vérifiée)' : ' (non vérifiée)'));
+        else parts.push('Aucune adresse e-mail');
         parts.push('Créé le ' + formatDate(user.created_at));
         parts.push('Dernière connexion : ' + formatDate(user.last_login_at, true));
         if (user.must_change_password) parts.push('Mot de passe temporaire à changer');

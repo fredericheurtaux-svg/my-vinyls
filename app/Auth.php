@@ -21,6 +21,10 @@ final class Auth
     /** @var array<string, mixed>|null */
     private static ?array $user = null;
     private static bool $resolved = false;
+    /** @var array<string, array{id: string, name: string, manager: string, role: string, last_access_at: string|null}> */
+    private static array $collections = [];
+    private static ?string $collection = null;
+    private static ?string $role = null;
 
     public static function start(): void
     {
@@ -59,6 +63,9 @@ final class Auth
         }
         self::$resolved = true;
         self::$user = null;
+        self::$collections = [];
+        self::$collection = null;
+        self::$role = null;
 
         self::start();
         $state = $_SESSION[self::SESSION_KEY] ?? null;
@@ -69,19 +76,14 @@ final class Auth
         $user = Users::find($state['user_id']);
         $valid = $user !== null
             && ($user['active'] ?? false) === true
-            && (int) ($user['session_epoch'] ?? 0) === (int) ($state['epoch'] ?? -1)
-            && is_string($user['collection_id'] ?? null)
-            && $user['collection_id'] === ($state['collection_id'] ?? null)
-            && Collections::find($user['collection_id']) !== null;
+            && (int) ($user['session_epoch'] ?? 0) === (int) ($state['epoch'] ?? -1);
 
         if (!$valid) {
             Log::warn('Session invalidée', [
                 'raison' => match (true) {
                     $user === null => 'compte inexistant',
                     ($user['active'] ?? false) !== true => 'compte désactivé',
-                    (int) ($user['session_epoch'] ?? 0) !== (int) ($state['epoch'] ?? -1) => 'époque de session obsolète',
-                    $user['collection_id'] !== ($state['collection_id'] ?? null) => 'collection différente',
-                    default => 'collection introuvable',
+                    default => 'époque de session obsolète',
                 },
             ]);
             self::clearSession();
@@ -89,7 +91,31 @@ final class Auth
             return null;
         }
 
+        // Les autorisations sont relues à chaque requête : une révocation est
+        // effective immédiatement, même pour une session déjà ouverte.
+        $userId = (string) $user['id'];
+        $accessible = Permissions::collectionsOf($userId);
+        if ($accessible === []) {
+            Log::warn('Session invalidée', ['raison' => 'aucune collection autorisée']);
+            self::clearSession();
+
+            return null;
+        }
+
+        $selected = $state['collection_id'] ?? null;
+        if (!is_string($selected) || !isset($accessible[$selected])) {
+            $own = $user['collection_id'] ?? null;
+            $selected = is_string($own) && isset($accessible[$own])
+                ? $own
+                : (string) array_key_first($accessible);
+            $_SESSION[self::SESSION_KEY]['collection_id'] = $selected;
+        }
+
+        self::$collections = $accessible;
+        self::$collection = $selected;
+        self::$role = (string) ($accessible[$selected]['role'] ?? Permissions::READER);
         self::$user = $user;
+        Permissions::touch($userId, $selected);
 
         return $user;
     }
@@ -98,6 +124,9 @@ final class Auth
     {
         self::$resolved = false;
         self::$user = null;
+        self::$collections = [];
+        self::$collection = null;
+        self::$role = null;
     }
 
     public static function check(): bool
@@ -114,9 +143,56 @@ final class Auth
 
     public static function collectionId(): ?string
     {
-        $user = self::user();
+        self::user();
 
-        return $user === null ? null : (string) $user['collection_id'];
+        return self::$collection;
+    }
+
+    public static function collectionRole(): ?string
+    {
+        self::user();
+
+        return self::$role;
+    }
+
+    public static function canWrite(): bool
+    {
+        return self::collectionRole() === Permissions::MANAGER;
+    }
+
+    /**
+     * Collections accessibles au compte connecté (sans les données des albums).
+     *
+     * @return array<string, array{id: string, name: string, manager: string, role: string, last_access_at: string|null}>
+     */
+    public static function collections(): array
+    {
+        self::user();
+
+        return self::$collections;
+    }
+
+    /**
+     * Change la collection consultée après vérification des droits côté serveur.
+     */
+    public static function selectCollection(string $collectionId): bool
+    {
+        $userId = self::id();
+        if ($userId === null) {
+            return false;
+        }
+        if (Permissions::roleFor($userId, $collectionId) === null) {
+            return false;
+        }
+        self::start();
+        if (!is_array($_SESSION[self::SESSION_KEY] ?? null)) {
+            return false;
+        }
+        $_SESSION[self::SESSION_KEY]['collection_id'] = $collectionId;
+        self::refresh();
+        self::user();
+
+        return self::$collection === $collectionId;
     }
 
     public static function isAdmin(): bool
@@ -165,8 +241,11 @@ final class Auth
 
             return null;
         }
-        if (!Context::valid($user['collection_id'] ?? null) || Collections::find((string) $user['collection_id']) === null) {
-            Log::warn('Connexion refusée', ['login' => $login, 'raison' => 'collection introuvable']);
+        $own = is_string($user['collection_id'] ?? null)
+            && Context::valid($user['collection_id'])
+            && Collections::find($user['collection_id']) !== null;
+        if (!$own && Permissions::collectionsOf((string) $user['id']) === []) {
+            Log::warn('Connexion refusée', ['login' => $login, 'raison' => 'aucune collection autorisée']);
 
             return null;
         }
@@ -177,19 +256,29 @@ final class Auth
     /** Ouvre la session pour le compte fourni (après vérification). */
     public static function login(array $user): void
     {
+        $userId = (string) $user['id'];
+        $accessible = Permissions::collectionsOf($userId);
+
+        $target = null;
+        if (is_string($user['collection_id'] ?? null) && isset($accessible[$user['collection_id']])) {
+            $target = $user['collection_id'];
+        } elseif ($accessible !== []) {
+            $target = (string) array_key_first($accessible);
+        }
+
         self::start();
         session_regenerate_id(true);
         $_SESSION = [
             self::SESSION_KEY => [
                 'user_id' => $user['id'],
                 'epoch' => (int) ($user['session_epoch'] ?? 0),
-                'collection_id' => $user['collection_id'],
+                'collection_id' => $target,
                 'at' => time(),
             ],
         ];
         Csrf::rotate();
-        Users::recordLogin((string) $user['id']);
-        Log::info('Connexion réussie', ['login' => $user['login'] ?? null, 'collection' => $user['collection_id'] ?? null]);
+        Users::recordLogin($userId);
+        Log::info('Connexion réussie', ['login' => $user['login'] ?? null, 'collection' => $target]);
         self::refresh();
     }
 

@@ -119,4 +119,33 @@ return [
         'keep_backups' => 30,
         'keep_media_backups' => 2,     // V2 : sauvegardes média conservées (bin/backup-media.php)
     ],
+
+    // V3 : envoi des e-mails transactionnels (invitations, vérification
+    // d'adresse, mot de passe oublié). Les secrets restent hors dépôt.
+    // `transport` : 'auto' (SMTP si un hôte et un expéditeur sont renseignés,
+    // sinon envoi désactivé), 'smtp' (forcé) ou 'null' (aucun envoi réel).
+    'mail' => [
+        'transport' => 'auto',
+        'host' => '',
+        'port' => 465,
+        'secure' => 'ssl',            // 'ssl' (465), 'tls' (587) ou ''
+        'username' => '',
+        'password' => '',
+        'from' => [
+            'address' => '',
+            'name' => 'Mes vinyles',
+        ],
+        'reply_to' => '',
+        // URL publique utilisée dans les liens des e-mails. Vide : déduite de
+        // la requête (HTTPS requis en production).
+        'public_url' => '',
+        'timeout' => 15,
+    ],
+
+    // V3 : durée de vie des liens à usage unique.
+    'security' => [
+        'invitation_hours' => 48,
+        'reset_minutes' => 30,
+        'verify_hours' => 48,
+    ],
 ];

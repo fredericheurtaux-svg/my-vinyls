@@ -1454,3 +1454,85 @@ label.check input {
     font-size: .85rem;
     color: var(--muted);
 }
+
+/* --- V3 : partage, lecture seule, messages ------------------------------- */
+
+.notice {
+    margin-top: 12px;
+    padding: 10px 12px;
+    border-radius: var(--radius);
+    background: var(--surface);
+    border: 1px solid var(--line);
+    color: var(--muted);
+    font-size: .88rem;
+}
+
+.readonly-badge {
+    padding: 2px 8px;
+    border-radius: 999px;
+    background: var(--accent-soft);
+    color: var(--accent);
+    font-size: .75rem;
+    font-weight: 600;
+    white-space: nowrap;
+}
+
+.collection-bar {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-top: 8px;
+    font-size: .82rem;
+    color: var(--muted);
+}
+
+.collection-bar label {
+    font-size: .82rem;
+    white-space: nowrap;
+}
+
+.collection-bar select {
+    flex: 1;
+    min-width: 0;
+    height: 36px;
+    font-size: .85rem;
+}
+
+.menu-note {
+    padding: 8px 12px;
+    font-size: .82rem;
+    list-style: none;
+}
+
+.badge.ok {
+    background: var(--accent-soft);
+    color: var(--accent);
+}
+
+.badge.warn {
+    background: var(--danger);
+    color: #fff;
+}
+
+.share-entry .muted {
+    font-size: .82rem;
+    margin: 0;
+}
+
+.share-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+}
+
+.share-actions button {
+    padding: 0 12px;
+    min-height: 36px;
+    font-size: .82rem;
+}
+
+.is-readonly .selection,
+.is-readonly #toggle-select,
+.is-readonly #add {
+    display: none !important;
+}

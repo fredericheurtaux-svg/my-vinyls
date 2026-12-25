@@ -59,6 +59,36 @@ final class Store
         );
     }
 
+    /** Autorisations par collection (`var/permissions.json`, V3). */
+    public static function permissions(): self
+    {
+        return new self(
+            Config::path('var') . '/permissions.json',
+            self::globalBackups('accounts'),
+            20,
+        );
+    }
+
+    /** Invitations de lecteurs (`var/invitations.json`, V3). */
+    public static function invitations(): self
+    {
+        return new self(
+            Config::path('var') . '/invitations.json',
+            self::globalBackups('accounts'),
+            20,
+        );
+    }
+
+    /** Jetons à usage unique (`var/tokens.json`, V3 : vérification, réinitialisation). */
+    public static function tokens(): self
+    {
+        return new self(
+            Config::path('var') . '/tokens.json',
+            self::globalBackups('accounts'),
+            20,
+        );
+    }
+
     /** Limitation des tentatives de connexion (`var/security/attempts.json`). */
     public static function security(): self
     {

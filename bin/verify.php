@@ -59,6 +59,14 @@ printf("Fournisseur : %s\n", Config::get('ai.provider'));
 printf("Modèle      : %s\n", Config::get('ai.deepseek.model', '—'));
 printf("Photo       : %s (%s octets)\n", $path, number_format((int) filesize($path), 0, ',', ' '));
 
+if ($collectionId !== null) {
+    $roles = [];
+    foreach (\Vinyle\Permissions::forCollection($collectionId) as $entry) {
+        $roles[] = (string) ($entry['display_name'] ?? $entry['login'] ?? '?') . ' (' . (string) ($entry['role'] ?? '?') . ')';
+    }
+    printf("Partage     : %s\n", $roles === [] ? 'gestionnaire seul' : implode(', ', $roles));
+}
+
 $inspection = Images::inspect($path);
 printf("Source      : %d×%d %s\n", $inspection['width'], $inspection['height'], $inspection['mime']);
 

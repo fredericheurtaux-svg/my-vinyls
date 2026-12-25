@@ -11,14 +11,17 @@ Dans le manager Infomaniak → *Hébergement* → *Site* → *PHP* :
 
 - **version PHP 8.2 ou plus récente** ;
 - extensions actives (panneau *Extensions*) : `gd`, `curl`, `json`, `mbstring`,
-  `fileinfo`, `session`, `exif`, `intl`, `zip` ;
+  `fileinfo`, `session`, `exif`, `intl`, `zip`, `openssl` ;
 - `zip` et `intl` sont facultatifs mais recommandés (exports et sauvegardes ZIP,
   accents). En l'absence de `ZipArchive`, l'export et la restauration utilisent
   un lecteur/écrivain ZIP PHP interne (`app/Zip.php`, `app/Unzip.php`), plus
   lent et limité aux archives de moins de 4 Go.
 
-`imagick` n'est pas nécessaire. Si `gd` manquait, l'application refuserait les
-images avec un message explicite plutôt que d'échouer silencieusement.
+`openssl` n'est utile que pour l'envoi SMTP chiffré (V3) ; sans lui, les
+invitations et les réinitialisations de mot de passe restent enregistrées mais
+aucun e-mail ne part. `imagick` n'est pas nécessaire. Si `gd` manquait,
+l'application refuserait les images avec un message explicite plutôt que
+d'échouer silencieusement.
 
 ## 2. Structure à téléverser
 
@@ -36,9 +39,13 @@ racine du projet**, et tout le code privé se trouve *sous* elle.
 │   └── config.php       ← configuration réelle, à créer sur le serveur
 ├── bin/                 ← outils en ligne de commande
 ├── deploy/              ← modèle .user.ini
+├── vendor/              ← PHPMailer embarqué (V3, aucun Composer requis)
 └── var/                 ← données privées, photos, journaux (jamais téléversé)
-    ├── users.json              comptes (hachages bcrypt, rôles, états)
+    ├── users.json              comptes (hachages bcrypt, rôles, états, e-mail)
     ├── collections.json        collections et associations compte ↔ collection
+    ├── permissions.json        V3 : droits par collection (manager / reader)
+    ├── invitations.json        V3 : invitations en attente ou traitées
+    ├── tokens.json             V3 : jetons hachés (vérification, mot de passe)
     ├── security/               tentatives de connexion (var/security/attempts.json)
     ├── data/                   cache MusicBrainz, imports
     ├── logs/                   journaux PHP et application
@@ -262,6 +269,20 @@ Tous les liens, redirections et URL d'images en tiennent compte.
     loupe et l'aperçu carré ; *Sans recadrage* transmet la photo d'origine. Rien
     n'est à configurer côté serveur : `assets/crop.js` est un fichier statique
     chargé comme `app.js`, sans bibliothèque ni appel externe.
+12. V3 — *Partage* (`/share`) : inviter une adresse de test, ouvrir le lien
+    reçu (dans la boîte d'envoi ou dans `var/logs/app.log` si le SMTP est
+    désactivé), créer le compte invité, puis vérifier qu'il voit la collection
+    avec le badge « Lecture seule » et que toute action d'écriture (ajout,
+    modification, import, valorisation, réglages) est refusée en HTTP 403
+    `reason=read_only`. Vérifier `/api/collection/select` avec l'UUID d'une
+    collection non autorisée : 403/404.
+13. V3 — *Mot de passe oublié* (`/forgot`) : la réponse est identique pour une
+    adresse connue ou inconnue ; avec une adresse vérifiée, le lien `/reset`
+    fonctionne une seule fois puis expire après `reset_minutes`.
+14. V3 — vérifier que `/media/...` d'une collection partagée reste servi au
+    lecteur autorisé, mais refuse un compte sans droit ; vérifier que
+    `var/permissions.json`, `var/invitations.json` et `var/tokens.json`
+    répondent 403/404 en HTTP (comme le reste de `var/`).
 
 En cas de page blanche : consulter `var/logs/app.log` et `var/logs/php.log` (les
 erreurs ne sont jamais affichées en production), puis passer `'debug' => true`
@@ -424,6 +445,68 @@ de ligne crontab Infomaniak (tous les dimanches à 3 h) :
 `var/tmp/` (exports et restauration en transit, vidés après usage) doivent être
 inscriptibles ; `bin/doctor.php` les contrôle et vérifie aussi la présence de
 l'extension `zip`.
+
+### Évolution V3 — partage en lecture seule, invitations, e-mails
+
+Fichiers nouveaux : `app/{Permissions,Invitations,Tokens,Mail,ReadOnlyException}.php`,
+`app/Views/{forgot,reset,verify,invitation,share}.php`, `assets/share.js`,
+`vendor/phpmailer/` (PHPMailer 6.9.3, licence LGPL, embarqué sans Composer),
+`bin/migrate-v3.php`. Fichiers modifiés : `index.php`, `app/{Account,Admin,Api,Auth,Context,Store,Users}.php`,
+`app/Views/{app,login}.php`, `assets/{app.js,admin.js,styles.css}`,
+`bin/{doctor.php,verify.php,test.php}`, `config/config.example.php`.
+**`vendor/` doit être téléversé** : il n'y a ni Composer ni installation de
+dépendance sur l'hébergement mutualisé.
+
+**Configuration de l'envoi d'e-mails** (`config/config.php`, bloc `mail`) —
+jamais dans le dépôt. Exemple avec un compte de messagerie Infomaniak
+(`Mon adresse` → *Messagerie* → *Configuration IMAP/SMTP*) :
+
+```php
+'mail' => [
+    'transport' => 'auto',          // 'auto' | 'smtp' (forcé) | 'null' (aucun envoi réel)
+    'host'      => 'smtp.infomaniak.com',
+    'port'      => 465,
+    'secure'    => 'ssl',           // 'ssl' (465), 'tls' (587) ou ''
+    'username'  => 'no-reply@exemple.ch',   // adresse complète du compte SMTP
+    'password'  => 'mot-de-passe-du-compte-smtp',
+    'from'      => [
+        'address' => 'no-reply@exemple.ch', // doit appartenir au domaine expéditeur
+        'name'    => 'Mes vinyles',
+    ],
+    'reply_to'  => '',              // facultatif
+    'public_url' => 'https://exemple.ch',   // URL des liens des e-mails
+    'timeout'   => 15,
+],
+'security' => [
+    'invitation_hours' => 48,
+    'reset_minutes'    => 30,
+    'verify_hours'     => 48,
+],
+```
+
+Tant que `transport` vaut `null`, ou que `host`/`from.address` restent vides,
+les messages sont écrits dans `var/logs/app.log` sans être envoyés : les liens
+d'invitation et de réinitialisation y sont lisibles pour un test. En production,
+renseigner un compte SMTP du domaine et vérifier l'envoi réel avec une adresse
+externe. `public_url` doit être en **HTTPS** et sans barre finale.
+
+**Migration des données V1/V2 → V3** (idempotente, sans écraser l'existant) :
+
+```bash
+php bin/doctor.php                     # extensions, dossiers, transport e-mail
+php bin/migrate-v3.php                 # simulation, aucune écriture
+php bin/migrate-v3.php --apply         # applique, après sauvegarde préalable
+php bin/migrate-v3.php --rollback=<id> # restaure la sauvegarde <id>
+```
+
+Elle crée `var/permissions.json` (un droit `manager` pour chaque collection
+existante), ajoute `email`/`email_verified_at` aux comptes qui possèdent déjà
+une adresse, et initialise `invitations.json` et `tokens.json`. Aucun album,
+média, mot de passe ni quota n'est modifié ; relancée, elle ne change plus rien.
+
+**Dossiers à prévoir** : `var/backups/migration-v3-<horodatage>/` en cas de
+migration ; `bin/doctor.php` vérifie aussi `vendor/phpmailer/`, la présence de
+`openssl` et la configuration du transport e-mail.
 
 ## 10. Sauvegarde et restauration
 

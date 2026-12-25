@@ -29,7 +29,12 @@ use Vinyle\Context;
 use Vinyle\Discography;
 use Vinyle\DiscographySource;
 use Vinyle\Export;
+use Vinyle\Invitations;
+use Vinyle\Mail;
 use Vinyle\Media;
+use Vinyle\Permissions;
+use Vinyle\ReadOnlyException;
+use Vinyle\Tokens;
 use Vinyle\MusicBrainz;
 use Vinyle\Pricing;
 use Vinyle\Presets;
@@ -1892,6 +1897,433 @@ check('compte B · aucun média de A visible', $summaryB['storage']['media'], [
     'covers' => ['files' => 0, 'bytes' => 0],
     'thumbs' => ['files' => 0, 'bytes' => 0],
 ]);
+
+// ---------------------------------------------------------------------------
+section('V3 · préparation des fixtures');
+
+Mail::clear();
+Auth::logout();
+Context::set(null);
+$sandboxV3 = sys_get_temp_dir() . '/vinyle-v3-' . bin2hex(random_bytes(4));
+mkdir($sandboxV3, 0o775, true);
+$v3Config = array_merge($originalConfig, [
+    'paths' => array_merge((array) ($originalConfig['paths'] ?? []), [
+        'var' => $sandboxV3,
+        'backups' => $sandboxV3 . '/backups',
+        'collections' => $sandboxV3 . '/collections',
+        'security' => $sandboxV3 . '/security',
+        'data' => $sandboxV3 . '/data',
+        'tmp' => $sandboxV3 . '/tmp',
+    ]),
+    'mail' => ['transport' => 'null', 'public_url' => 'https://vinyle.example.org'],
+    'security' => ['invitation_hours' => 48, 'reset_minutes' => 30, 'verify_hours' => 48],
+]);
+Config::load($v3Config);
+
+$v3Coll1 = Text::uuid();
+$v3Coll2 = Text::uuid();
+$v3Owner1 = Users::create('proprio1', 'Propriétaire Un', Users::MANAGER, $v3Coll1)['user'];
+$v3Owner2 = Users::create('proprio2', 'Propriétaire Deux', Users::MANAGER, $v3Coll2)['user'];
+$v3Owner1Id = (string) $v3Owner1['id'];
+$v3Owner2Id = (string) $v3Owner2['id'];
+Collections::create('Collection Un', $v3Owner1Id, $v3Coll1);
+Collections::create('Collection Deux', $v3Owner2Id, $v3Coll2);
+Users::setPassword($v3Owner1Id, password_hash('MotDePasseProprio1', PASSWORD_DEFAULT), false);
+Users::setPassword($v3Owner2Id, password_hash('MotDePasseProprio2', PASSWORD_DEFAULT), false);
+$v3Ami3 = Users::register('ami3', 'Ami Trois', Users::MANAGER, password_hash('MotDePasseAmi3', PASSWORD_DEFAULT), 'ami3@example.org', true);
+$v3Ami3Id = (string) $v3Ami3['id'];
+check('V3 · fixtures collections', count(Collections::all()), 2);
+check('V3 · gestionnaire de la collection 1', Permissions::roleFor($v3Owner1Id, $v3Coll1), Permissions::MANAGER);
+
+// --- Cas A : invitation d'une nouvelle personne ---------------------------
+section('V3 · invitation et acceptation (nouveau compte)');
+
+$invA = Invitations::invite($v3Coll1, 'Invite.Un@Example.org', 'Invitée Une', $v3Owner1Id);
+check('invitation · cas created', $invA['case'], 'created');
+check('invitation · non renouvelée', $invA['renewed'], false);
+check('invitation · compte existant', $invA['existing'], false);
+check('invitation · message', $invA['message'], 'Invitation enregistrée.');
+check('invitation · e-mail normalisé', $invA['email'], 'invite.un@example.org');
+check('invitation · jeton plausible', preg_match('/^[A-Za-z0-9_-]{43}$/', (string) $invA['token']), 1);
+check('invitation · statut en attente', $invA['invitation']['status'], Invitations::PENDING);
+check('invitation · destinataire enregistré', $invA['invitation']['email'], 'invite.un@example.org');
+check('invitation · nom enregistré', $invA['invitation']['name'], 'Invitée Une');
+
+$previewA = Invitations::preview((string) $invA['token']);
+check('aperçu · état valide', $previewA['state'], 'valid');
+check('aperçu · collection', $previewA['collection'], ['id' => $v3Coll1, 'name' => 'Collection Un']);
+check('aperçu · gestionnaire', $previewA['manager'], 'Propriétaire Un');
+check('aperçu · compte inexistant', $previewA['account'], ['exists' => false, 'verified' => false]);
+check('aperçu · aucun jeton inconnu', Invitations::preview('jeton-inconnu-0123456789abcdef')['state'], 'unknown');
+check('aperçu · jeton non plausible', Invitations::preview('court')['state'], 'unknown');
+
+check('acceptation · nom vide refusé', Invitations::accept((string) $invA['token'], null, '   ', 'MotDePasseInvite1')['reason'], 'invalid_name');
+check('acceptation · mot de passe trop court', Invitations::accept((string) $invA['token'], null, 'Invitée Une', 'court')['reason'], 'invalid_password');
+check('acceptation · nom vide laisse le compte non créé', Users::byEmail('invite.un@example.org'), null);
+check('acceptation · jeton toujours valide après erreurs', Invitations::preview((string) $invA['token'])['state'], 'valid');
+
+$acceptedA = Invitations::accept((string) $invA['token'], null, 'Invitée Une', 'MotDePasseInvite1');
+check('acceptation · succès', $acceptedA['ok'], true);
+check('acceptation · cas created', $acceptedA['case'], 'created');
+check('acceptation · raison', $acceptedA['reason'], 'accepted');
+check('acceptation · déjà membre', $acceptedA['already'], false);
+check('acceptation · collection ciblée', $acceptedA['collection_id'], $v3Coll1);
+$invitee = (array) $acceptedA['user'];
+$inviteeId = (string) $invitee['id'];
+check('acceptation · identifiant égal à l\'e-mail', $invitee['login'], 'invite.un@example.org');
+check('acceptation · e-mail vérifié', $invitee['email_verified_at'] !== null, true);
+check('acceptation · aucun mot de passe temporaire', $invitee['must_change_password'], false);
+check('acceptation · aucune collection propre', $invitee['collection_id'], null);
+check('acceptation · compte actif', $invitee['active'], true);
+check('acceptation · rôle lecteur accordé', Permissions::roleFor($inviteeId, $v3Coll1), Permissions::READER);
+check('acceptation · aucune collection créée en plus', count(Collections::all()), 2);
+check('acceptation · jeton consommé', Invitations::preview((string) $invA['token'])['state'], 'unknown');
+check('acceptation · rejeu refusé', Invitations::accept((string) $invA['token'], null, 'Invitée Une', 'MotDePasseInvite1')['reason'], 'invalid');
+$loginInvitee = Auth::attempt('invite.un@example.org', 'MotDePasseInvite1');
+checkTrue('acceptation · connexion avec l\'e-mail', $loginInvitee !== null);
+check('acceptation · mot de passe utilisable', Auth::attempt('invite.un@example.org', 'MauvaisMotDePasse1'), null);
+Auth::logout();
+
+// --- Messagerie ------------------------------------------------------------
+section('V3 · messagerie et modèles');
+
+$mailSent = Mail::send('invite.un@example.org', 'Invitée Une', Mail::INVITATION, [
+    'name' => 'Invitée Une',
+    'collection' => 'Collection Un',
+    'manager' => 'Propriétaire Un',
+    'url' => Mail::link('/invitation', ['token' => 'jeton-de-test-0123456789']),
+    'hours' => 48,
+]);
+check('mail · envoi simulé', $mailSent, true);
+$sentRecords = Mail::sent();
+check('mail · un message enregistré', count($sentRecords), 1);
+check('mail · transport simulé', $sentRecords[0]['transport'], 'null');
+check('mail · destinataire', $sentRecords[0]['to'], 'invite.un@example.org');
+check('mail · sujet d\'invitation', $sentRecords[0]['subject'], 'Invitation à consulter la collection « Collection Un »');
+checkTrue('mail · lien présent dans le texte', str_contains((string) $sentRecords[0]['text'], 'https://vinyle.example.org/invitation?token=jeton-de-test-0123456789'));
+check('mail · lien public', Mail::link('/invitation', ['token' => 'abc']), 'https://vinyle.example.org/invitation?token=abc');
+check('mail · sujet d\'accès existant', Mail::render(Mail::INVITATION_EXISTING, ['collection' => 'Collection Un', 'url' => Mail::link('/invitation', ['token' => 'abc'])])['subject'], 'Un accès à la collection « Collection Un » vous a été accordé');
+check('mail · sujet de vérification', Mail::render(Mail::VERIFY_EMAIL, ['name' => 'Ami Trois', 'url' => Mail::link('/verify-email', ['token' => 'abc']), 'hours' => 48])['subject'], 'Confirmez votre adresse e-mail');
+$resetMail = Mail::render(Mail::RESET_PASSWORD, ['name' => 'Ami Trois', 'url' => Mail::link('/reset', ['token' => 'abc']), 'minutes' => 30]);
+check('mail · sujet de réinitialisation', $resetMail['subject'], 'Réinitialisation de votre mot de passe');
+checkTrue('mail · bouton html présent', str_contains((string) $resetMail['html'], '<a ') && str_contains((string) $resetMail['html'], 'https://vinyle.example.org/reset?token=abc'));
+check('mail · modèle inconnu refusé', expectError(static fn () => Mail::render('inconnu', ['url' => 'https://vinyle.example.org/']), RuntimeException::class), 'Modèle d\'e-mail inconnu.');
+$unsafeMail = Mail::render(Mail::INVITATION, ['collection' => 'X', 'url' => 'javascript:alert(1)']);
+checkTrue('mail · lien javascript neutralisé', !str_contains((string) $unsafeMail['html'], 'javascript:') && !str_contains((string) $unsafeMail['text'], 'javascript:'));
+check('mail · destinataire invalide refusé', Mail::send('pas-un-email', 'X', Mail::INVITATION, ['collection' => 'X', 'url' => 'https://vinyle.example.org/']), false);
+check('mail · erreur de destinataire exposée', Mail::lastError(), 'destinataire invalide');
+check('mail · modèle inconnu à l\'envoi', Mail::send('ami3@example.org', 'Ami Trois', 'inconnu', []), false);
+check('mail · erreur de modèle exposée', Mail::lastError(), 'modèle inconnu');
+
+// --- Cas B : invitation d'un compte existant -------------------------------
+section('V3 · invitation d\'un compte existant');
+
+$invB = Invitations::invite($v3Coll1, 'ami3@example.org', 'Ami Trois', $v3Owner1Id);
+check('compte existant · cas existing', $invB['case'], 'existing');
+check('compte existant · existant signalé', $invB['existing'], true);
+check('compte existant · non renouvelé', $invB['renewed'], false);
+$previewB = Invitations::preview((string) $invB['token']);
+check('compte existant · aperçu vérifié', $previewB['account'], ['exists' => true, 'verified' => true]);
+
+$loginRequired = Invitations::accept((string) $invB['token'], null, '', '');
+check('compte existant · connexion requise', $loginRequired['ok'], false);
+check('compte existant · cas existing', $loginRequired['case'], 'existing');
+check('compte existant · raison login_required', $loginRequired['reason'], 'login_required');
+
+$wrongAccount = Invitations::accept((string) $invB['token'], $v3Owner2, '', '');
+check('compte existant · mauvais compte refusé', $wrongAccount['reason'], 'wrong_account');
+check('compte existant · jeton non consommé après refus', Invitations::preview((string) $invB['token'])['state'], 'valid');
+
+$acceptedB = Invitations::accept((string) $invB['token'], $v3Ami3, '', '');
+check('compte existant · acceptation', $acceptedB['ok'], true);
+check('compte existant · cas existing', $acceptedB['case'], 'existing');
+check('compte existant · pas de doublon', $acceptedB['already'], false);
+check('compte existant · accès lecteur', Permissions::roleFor($v3Ami3Id, $v3Coll1), Permissions::READER);
+check('compte existant · aucun compte créé', count(Users::all()), 4);
+check('compte existant · rejeu refusé', Invitations::accept((string) $invB['token'], $v3Ami3, '', '')['reason'], 'invalid');
+
+$invAlready = Invitations::invite($v3Coll1, 'ami3@example.org', 'Ami Trois', $v3Owner1Id);
+check('accès existant · cas already', $invAlready['case'], 'already');
+check('accès existant · message', $invAlready['message'], 'Ce compte a déjà accès à cette collection.');
+check('accès existant · aucun jeton émis', $invAlready['token'], null);
+
+// Compte non vérifié / désactivé
+$v3NonVerifie = Users::register('nonverifie', 'Non Vérifié', Users::MANAGER, password_hash('MotDePasseNonVer1', PASSWORD_DEFAULT), 'nonverifie@example.org', false);
+check('invitation · e-mail non vérifié refusé', Invitations::invite($v3Coll1, 'nonverifie@example.org', 'Non Vérifié', $v3Owner1Id)['case'], 'unverified');
+$v3Desactive = Users::register('desactive', 'Désactivé', Users::MANAGER, password_hash('MotDePasseDesac1', PASSWORD_DEFAULT), 'desactive@example.org', true);
+Users::setActive((string) $v3Desactive['id'], false);
+check('invitation · compte désactivé refusé', Invitations::invite($v3Coll1, 'desactive@example.org', 'Désactivé', $v3Owner1Id)['case'], 'inactive');
+check('invitation · e-mail invalide', expectError(static fn () => Invitations::invite($v3Coll1, 'pas-un-email', 'X', $v3Owner1Id), RuntimeException::class), 'Adresse e-mail invalide.');
+check('invitation · nom obligatoire', expectError(static fn () => Invitations::invite($v3Coll1, 'nouveau@example.org', '   ', $v3Owner1Id), RuntimeException::class), 'Indiquez le nom de la personne à inviter.');
+check('invitation · collection inconnue', expectError(static fn () => Invitations::invite(Text::uuid(), 'nouveau@example.org', 'X', $v3Owner1Id), RuntimeException::class), 'Collection inconnue.');
+check('invitation · réservée au gestionnaire', expectError(static fn () => Invitations::invite($v3Coll1, 'nouveau@example.org', 'X', $v3Ami3Id), RuntimeException::class), 'Action réservée au gestionnaire de la collection.');
+
+// --- Cas C : renouvellement, annulation, expiration ------------------------
+section('V3 · renouvellement, annulation et expiration des invitations');
+
+$invC1 = Invitations::invite($v3Coll2, 'invite.deux@example.org', 'Invité Deux', $v3Owner2Id);
+$invC2 = Invitations::invite($v3Coll2, 'invite.deux@example.org', 'Invité Deux Bis', $v3Owner2Id);
+check('renouvellement · même invitation', $invC2['invitation']['id'], $invC1['invitation']['id']);
+check('renouvellement · signalé', $invC2['renewed'], true);
+check('renouvellement · nom mis à jour', $invC2['invitation']['name'], 'Invité Deux Bis');
+check('renouvellement · nouvel identifiant enregistré', $invC2['token'] !== $invC1['token'], true);
+check('renouvellement · ancien lien invalidé', Invitations::preview((string) $invC1['token'])['state'], 'unknown');
+check('renouvellement · nouveau lien valide', Invitations::preview((string) $invC2['token'])['state'], 'valid');
+check('renouvellement · une seule invitation en attente', count(array_filter(Invitations::forCollection($v3Coll2), static fn (array $row): bool => $row['kind'] === 'invitation')), 1);
+
+$resendC = Invitations::resend((string) $invC2['invitation']['id'], $v3Owner2Id);
+check('renvoi · même invitation', $resendC['invitation']['id'], $invC2['invitation']['id']);
+check('renvoi · nouveau jeton', $resendC['token'] !== $invC2['token'], true);
+check('renvoi · ancien jeton invalidé', Invitations::preview((string) $invC2['token'])['state'], 'unknown');
+check('renvoi · nouveau jeton valide', Invitations::preview((string) $resendC['token'])['state'], 'valid');
+check('renvoi · invitation inconnue', expectError(static fn () => Invitations::resend(Text::uuid(), $v3Owner2Id), RuntimeException::class), 'Invitation introuvable.');
+check('renvoi · réservé au gestionnaire', expectError(static fn () => Invitations::resend((string) $invC2['invitation']['id'], $v3Owner1Id), RuntimeException::class), 'Action réservée au gestionnaire de la collection.');
+
+$invExpire = Invitations::invite($v3Coll2, 'invite.expire@example.org', 'Invité Expiré', $v3Owner2Id);
+$expireRaw = (string) $invExpire['token'];
+Store::invitations()->mutate(static function (array $data) use ($expireRaw): array {
+    $hash = hash('sha256', $expireRaw);
+    foreach (($data['invitations'] ?? []) as $index => $entry) {
+        if (is_array($entry) && ($entry['token_hash'] ?? null) === $hash) {
+            $data['invitations'][$index]['expires_at'] = gmdate('Y-m-d\TH:i:s\Z', time() - 60);
+        }
+    }
+    return $data;
+});
+check('expiration · aperçu expiré', Invitations::preview($expireRaw)['state'], 'expired');
+check('expiration · acceptation refusée', Invitations::accept($expireRaw, null, 'Invité Expiré', 'MotDePasseInvite1')['reason'], 'expired');
+$expireRow = null;
+foreach (Invitations::forCollection($v3Coll2) as $row) {
+    if (($row['invitation_id'] ?? null) === $invExpire['invitation']['id']) {
+        $expireRow = $row;
+    }
+}
+check('expiration · statut dans la liste', $expireRow['status'] ?? null, 'expired');
+check('annulation · inconnue', Invitations::cancel(Text::uuid(), $v3Owner2Id), false);
+check('annulation · réservée au gestionnaire', expectError(static fn () => Invitations::cancel((string) $invC2['invitation']['id'], $v3Owner1Id), RuntimeException::class), 'Action réservée au gestionnaire de la collection.');
+check('annulation · effective', Invitations::cancel((string) $invC2['invitation']['id'], $v3Owner2Id), true);
+check('annulation · déjà annulée', Invitations::cancel((string) $invC2['invitation']['id'], $v3Owner2Id), false);
+check('annulation · jeton invalidé', Invitations::preview((string) $resendC['token'])['state'], 'unknown');
+check('annulation · acceptation refusée', Invitations::accept((string) $resendC['token'], null, 'Invité Deux', 'MotDePasseInvite1')['reason'], 'invalid');
+check('annulation · invitation traitée non renvoyable', expectError(static fn () => Invitations::resend((string) $invC2['invitation']['id'], $v3Owner2Id), RuntimeException::class), 'Cette invitation a déjà été traitée.');
+
+$invUsed = Invitations::invite($v3Coll2, 'invite.utilise@example.org', 'Invité Utilisé', $v3Owner2Id);
+$usedRaw = (string) $invUsed['token'];
+Store::invitations()->mutate(static function (array $data) use ($usedRaw): array {
+    $hash = hash('sha256', $usedRaw);
+    foreach (($data['invitations'] ?? []) as $index => $entry) {
+        if (is_array($entry) && ($entry['token_hash'] ?? null) === $hash) {
+            $data['invitations'][$index]['status'] = Invitations::ACCEPTED;
+        }
+    }
+    return $data;
+});
+check('invitation traitée · aperçu used', Invitations::preview($usedRaw)['state'], 'used');
+check('invitation traitée · acceptation refusée', Invitations::accept($usedRaw, null, 'Invité Utilisé', 'MotDePasseInvite1')['reason'], 'invalid');
+
+// --- Liste des lecteurs et révocation --------------------------------------
+section('V3 · lecteurs, gestionnaire invité ailleurs et révocation');
+
+$invE = Invitations::invite($v3Coll2, 'ami3@example.org', 'Ami Trois', $v3Owner2Id);
+check('deuxième collection · invitation existing', $invE['case'], 'existing');
+$acceptedE = Invitations::accept((string) $invE['token'], $v3Ami3, '', '');
+check('deuxième collection · acceptée', $acceptedE['ok'], true);
+check('deuxième collection · rôle lecteur', Permissions::roleFor($v3Ami3Id, $v3Coll2), Permissions::READER);
+check('deuxième collection · rôle inchangé sur la première', Permissions::roleFor($v3Ami3Id, $v3Coll1), Permissions::READER);
+
+$invF = Invitations::invite($v3Coll2, 'invite.trois@example.org', 'Invité Trois', $v3Owner2Id);
+$rowsColl2 = Invitations::forCollection($v3Coll2);
+$accessRows = array_values(array_filter($rowsColl2, static fn (array $row): bool => $row['kind'] === 'access'));
+$invitationRows = array_values(array_filter($rowsColl2, static fn (array $row): bool => $row['kind'] === 'invitation'));
+$pendingRows = array_values(array_filter($invitationRows, static fn (array $row): bool => $row['status'] === 'pending'));
+check('liste · un lecteur actif', count($accessRows), 1);
+check('liste · identité du lecteur', $accessRows[0]['user_id'], $v3Ami3Id);
+check('liste · rôle du lecteur', $accessRows[0]['role'], Permissions::READER);
+check('liste · statut actif', $accessRows[0]['status'], 'active');
+check('liste · e-mail du lecteur', $accessRows[0]['email'], 'ami3@example.org');
+check('liste · deux invitations listées', count($invitationRows), 2);
+check('liste · une invitation en attente', count($pendingRows), 1);
+check('liste · invitation affichée', $pendingRows[0]['email'], 'invite.trois@example.org');
+check('liste · statut en attente', $pendingRows[0]['status'], 'pending');
+check('liste · compte non encore créé', $pendingRows[0]['user_id'], null);
+check('liste · gestionnaire absent de la liste des lecteurs', array_filter($rowsColl2, static fn (array $row): bool => ($row['user_id'] ?? null) === $v3Owner2Id), []);
+
+check('révocation · gestionnaire protégé', expectError(static fn () => Invitations::revoke($v3Owner2Id, $v3Coll2, $v3Owner2Id), RuntimeException::class), 'Le gestionnaire de la collection ne peut pas être retiré.');
+check('révocation · réservée au gestionnaire', expectError(static fn () => Invitations::revoke($v3Ami3Id, $v3Coll2, $v3Ami3Id), RuntimeException::class), 'Action réservée au gestionnaire de la collection.');
+check('révocation · effective', Invitations::revoke($v3Ami3Id, $v3Coll2, $v3Owner2Id), true);
+check('révocation · déjà révoqué', Invitations::revoke($v3Ami3Id, $v3Coll2, $v3Owner2Id), false);
+check('révocation · accès retiré', Permissions::roleFor($v3Ami3Id, $v3Coll2), null);
+check('révocation · autre accès conservé', Permissions::roleFor($v3Ami3Id, $v3Coll1), Permissions::READER);
+check('révocation · compte conservé', Users::find($v3Ami3Id) !== null, true);
+check('révocation · liste mise à jour', count(array_filter(Invitations::forCollection($v3Coll2), static fn (array $row): bool => $row['kind'] === 'access')), 0);
+
+// --- Jetons (mot de passe oublié, vérification d'e-mail) -------------------
+section('V3 · jetons de réinitialisation et de vérification');
+
+$resetRaw = Tokens::issue(Tokens::RESET_PASSWORD, $v3Ami3Id, 1800, 'ami3@example.org');
+check('jeton · plausible', preg_match('/^[A-Za-z0-9_-]{43}$/', $resetRaw), 1);
+$resetPeek = Tokens::peek(Tokens::RESET_PASSWORD, $resetRaw);
+check('jeton · type conservé', $resetPeek['purpose'], Tokens::RESET_PASSWORD);
+check('jeton · compte associé', $resetPeek['user_id'], $v3Ami3Id);
+check('jeton · e-mail associé', $resetPeek['email'], 'ami3@example.org');
+check('jeton · mauvais type ignoré', Tokens::peek(Tokens::VERIFY_EMAIL, $resetRaw), null);
+check('jeton · non plausible ignoré', Tokens::peek(Tokens::RESET_PASSWORD, 'court'), null);
+check('jeton · type invalide refusé', expectError(static fn () => Tokens::issue('inconnu', $v3Ami3Id, 600), RuntimeException::class), 'Type de jeton invalide.');
+check('jeton · compte inconnu refusé', expectError(static fn () => Tokens::issue(Tokens::RESET_PASSWORD, Text::uuid(), 600), RuntimeException::class), 'Compte introuvable.');
+$resetSecond = Tokens::issue(Tokens::RESET_PASSWORD, $v3Ami3Id, 1800, 'ami3@example.org');
+check('jeton · ancien jetons du même compte invalidé', Tokens::peek(Tokens::RESET_PASSWORD, $resetRaw), null);
+$consumed = Tokens::consume(Tokens::RESET_PASSWORD, $resetSecond);
+check('jeton · consommé une fois', $consumed['user_id'] ?? null, $v3Ami3Id);
+check('jeton · rejeu impossible', Tokens::consume(Tokens::RESET_PASSWORD, $resetSecond), null);
+
+$ttlRaw = Tokens::issue(Tokens::VERIFY_EMAIL, $v3Owner2Id, 5, 'proprio2@example.org');
+$ttlPeek = Tokens::peek(Tokens::VERIFY_EMAIL, $ttlRaw);
+check('jeton · durée minimale d\'une minute', strtotime((string) $ttlPeek['expires_at']) - strtotime((string) $ttlPeek['created_at']), 60);
+Store::tokens()->mutate(static function (array $data) use ($ttlRaw): array {
+    $hash = Tokens::hash($ttlRaw);
+    foreach (($data['tokens'] ?? []) as $index => $entry) {
+        if (is_array($entry) && ($entry['hash'] ?? null) === $hash) {
+            $data['tokens'][$index]['expires_at'] = gmdate('Y-m-d\TH:i:s\Z', time() - 10);
+        }
+    }
+    return $data;
+});
+check('jeton · expiré ignoré', Tokens::peek(Tokens::VERIFY_EMAIL, $ttlRaw), null);
+check('jeton · expiré non consommable', Tokens::consume(Tokens::VERIFY_EMAIL, $ttlRaw), null);
+$invRaw = Tokens::issue(Tokens::VERIFY_EMAIL, $v3Owner1Id, 3600, 'proprio1@example.org');
+check('jeton · invalidation par compte', Tokens::invalidate($v3Owner1Id), 1);
+check('jeton · invalidé', Tokens::peek(Tokens::VERIFY_EMAIL, $invRaw), null);
+check('jeton · invalidation par type', Tokens::invalidate($v3Ami3Id, Tokens::VERIFY_EMAIL), 0);
+checkTrue('jeton · purge sans erreur', Tokens::purge() >= 0);
+
+// --- Comptes historiques et adresses e-mail --------------------------------
+section('V3 · adresses e-mail des comptes');
+
+$updatedOwner2 = Users::setEmail($v3Owner2Id, 'Proprio2@Example.org');
+check('e-mail · normalisé', $updatedOwner2['email'], 'proprio2@example.org');
+check('e-mail · non vérifié après ajout', $updatedOwner2['email_verified_at'], null);
+check('e-mail · doublon refusé', expectError(static fn () => Users::setEmail($v3Owner2Id, 'ami3@example.org'), RuntimeException::class), 'Cette adresse e-mail est déjà utilisée.');
+check('e-mail · invalide refusé', expectError(static fn () => Users::setEmail($v3Owner2Id, 'pas-un-email'), RuntimeException::class), 'Adresse e-mail invalide.');
+$verifiedOwner2 = Users::verifyEmail($v3Owner2Id);
+checkTrue('e-mail · vérification enregistrée', ($verifiedOwner2['email_verified_at'] ?? null) !== null);
+check('e-mail · connexion par e-mail', Users::byLogin('proprio2@example.org')['id'] ?? null, $v3Owner2Id);
+check('e-mail · recherche par e-mail', Users::byEmail('proprio2@example.org')['id'] ?? null, $v3Owner2Id);
+check('e-mail · byEmail ignore l\'identifiant', Users::byEmail('proprio1'), null);
+check('e-mail · identifiant e-mail accepté', Users::register('nouveau@example.org', 'Nouveau', Users::MANAGER, password_hash('MotDePasseNouv1', PASSWORD_DEFAULT), 'nouveau@example.org', true)['login'], 'nouveau@example.org');
+check('e-mail · identifiant invalide refusé', expectError(static fn () => Users::register('!!', 'X', Users::MANAGER, 'hash'), RuntimeException::class), 'Identifiant invalide (3 à 40 caractères : lettres, chiffres, point, tiret, souligné).');
+check('e-mail · identifiant déjà utilisé', expectError(static fn () => Users::register('proprio1', 'X', Users::MANAGER, 'hash', 'x@example.org'), RuntimeException::class), 'Cet identifiant est déjà utilisé.');
+check('e-mail · adresse déjà utilisée', expectError(static fn () => Users::register('autre', 'X', Users::MANAGER, 'hash', 'ami3@example.org'), RuntimeException::class), 'Cette adresse e-mail est déjà utilisée.');
+
+// --- Session de lecteur : lecture seule et isolation ------------------------
+section('V3 · session de lecteur en lecture seule');
+
+Auth::logout();
+Context::set(null);
+$readerAttempt = Auth::attempt('invite.un@example.org', 'MotDePasseInvite1');
+checkTrue('lecteur · connexion', $readerAttempt !== null);
+Auth::login((array) $readerAttempt);
+Context::set(null);
+check('lecteur · collection résolue côté serveur', Auth::collectionId(), $v3Coll1);
+check('lecteur · rôle de collection', Auth::collectionRole(), Permissions::READER);
+check('lecteur · écriture interdite', Auth::canWrite(), false);
+check('lecteur · collections accessibles', array_keys(Auth::collections()), [$v3Coll1]);
+check('lecteur · pas administrateur', Auth::isAdmin(), false);
+check('lecteur · sélection d\'une collection non autorisée', Auth::selectCollection($v3Coll2), false);
+check('lecteur · sélection de sa collection', Auth::selectCollection($v3Coll1), true);
+
+$identityReader = Account::identity();
+check('lecteur · identité · rôle de collection', $identityReader['collection_role'], Permissions::READER);
+check('lecteur · identité · lecture seule', $identityReader['read_only'], true);
+check('lecteur · identité · écriture refusée', $identityReader['can_write'], false);
+check('lecteur · identité · e-mail vérifié', $identityReader['email_verified'], true);
+
+$summaryReader = Account::summary();
+check('lecteur · résumé sans quota', $summaryReader['quota'], null);
+check('lecteur · résumé sans consommation', $summaryReader['usage'], null);
+check('lecteur · résumé sans albums', $summaryReader['albums']['total'], 0);
+check('lecteur · résumé sans stockage', $summaryReader['storage']['bytes'], 0);
+check('lecteur · résumé sans sauvegardes', $summaryReader['storage']['backups']['files'], 0);
+check('lecteur · résumé sans médias', $summaryReader['storage']['media']['originals']['files'], 0);
+check('lecteur · résumé de la bonne collection', $summaryReader['collection']['id'], $v3Coll1);
+check('lecteur · statistiques refusées', expectError(static fn () => Account::usage(), ReadOnlyException::class), 'Les statistiques de consommation ne sont pas accessibles en lecture seule.');
+check('lecteur · écriture refusée sur la collection', expectError(static function (): void {
+    Context::set(null);
+    Context::assertWrite();
+}, ReadOnlyException::class), 'Collection en lecture seule : cette action est réservée à son gestionnaire.');
+Context::set($v3Coll1);
+Context::assertWrite();
+Context::set(null);
+checkTrue('lecteur · contexte forcé neutralise le contrôle d\'écriture', true);
+
+// Isolation : le lecteur ne voit jamais la collection 2
+checkTrue('lecteur · collection 2 absente de ses accès', !array_key_exists($v3Coll2, Auth::collections()));
+check('lecteur · accès à la collection 2 refusé', Permissions::roleFor($inviteeId, $v3Coll2), null);
+check('lecteur · gestionnaire de la collection 2 intact', Permissions::roleFor($v3Owner2Id, $v3Coll2), Permissions::MANAGER);
+
+// Révocation pendant la session : effet immédiat
+Invitations::revoke($inviteeId, $v3Coll1, $v3Owner1Id);
+Auth::refresh();
+check('lecteur · révocation immédiate', Auth::collections(), []);
+Auth::logout();
+check('lecteur · session fermée après révocation', Auth::user(), null);
+check('lecteur · connexion refusée sans collection', Auth::attempt('invite.un@example.org', 'MotDePasseInvite1'), null);
+
+// --- Session de gestionnaire : changement de collection --------------------
+section('V3 · session de gestionnaire');
+
+Auth::logout();
+Context::set(null);
+Auth::login((array) Auth::attempt('proprio1', 'MotDePasseProprio1'));
+Context::set(null);
+check('gestionnaire · écriture autorisée', Auth::canWrite(), true);
+check('gestionnaire · collection courante', Auth::collectionId(), $v3Coll1);
+check('gestionnaire · collection 2 inaccessible', Auth::selectCollection($v3Coll2), false);
+check('gestionnaire · collection 1 sélectionnable', Auth::selectCollection($v3Coll1), true);
+$identityOwner = Account::identity();
+check('gestionnaire · identité · rôle de collection', $identityOwner['collection_role'], Permissions::MANAGER);
+check('gestionnaire · identité · lecture seule', $identityOwner['read_only'], false);
+check('gestionnaire · identité · écriture', $identityOwner['can_write'], true);
+$summaryOwner = Account::summary();
+checkTrue('gestionnaire · quota présent', $summaryOwner['quota'] !== null);
+checkTrue('gestionnaire · consommation présente', $summaryOwner['usage'] !== null);
+Context::set(null);
+Context::assertWrite();
+checkTrue('gestionnaire · écriture sans exception', true);
+
+// --- Échec SMTP -------------------------------------------------------------
+section('V3 · échec SMTP');
+
+$smtpConfig = $v3Config;
+$smtpConfig['mail'] = [
+    'transport' => 'smtp',
+    'host' => '127.0.0.1',
+    'port' => 1,
+    'secure' => 'none',
+    'username' => '',
+    'password' => '',
+    'from' => ['address' => 'test@example.org', 'name' => 'Test'],
+    'reply_to' => '',
+    'public_url' => 'https://vinyle.example.org',
+    'timeout' => 5,
+];
+Config::load($smtpConfig);
+Mail::clear();
+$smtpSent = Mail::send('ami3@example.org', 'Ami Trois', Mail::VERIFY_EMAIL, [
+    'name' => 'Ami Trois',
+    'url' => 'https://vinyle.example.org/verify-email?token=abc',
+    'hours' => 48,
+]);
+check('smtp · échec signalé', $smtpSent, false);
+checkTrue('smtp · erreur renseignée', (string) Mail::lastError() !== '');
+check('smtp · tentative enregistrée', count(Mail::sent()), 1);
+check('smtp · transport smtp', Mail::sent()[0]['transport'] ?? null, 'smtp');
+Config::load($v3Config);
+Mail::clear();
+
+Auth::logout();
+Context::set(null);
+Config::load($originalConfig);
+removeTree($sandboxV3);
 
 Auth::logout();
 Context::set(null);

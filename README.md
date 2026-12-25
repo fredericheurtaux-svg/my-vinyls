@@ -67,6 +67,7 @@ php -l app/Api.php               # lint d'un fichier
 | `intl` | suppression des accents (repli `iconv` sinon) | recommandé |
 | `zip` | exports ZIP, sauvegardes, restauration (repli `app/Zip.php` et `app/Unzip.php` sinon, plus lent et sans ZIP64) | recommandé |
 | `session` | authentification | oui |
+| `openssl` | envoi SMTP chiffré (invitations, mot de passe oublié) | recommandé |
 
 `imagick` n'est pas utilisé : GD suffit et est présent partout. Le code choisit
 GD automatiquement.
@@ -148,6 +149,11 @@ Règles tenues :
 | `bin/doctor.php` | diagnostic de l'installation : PHP, extensions, dossiers, comptes, sessions, HTTPS, clé API, sauvegardes |
 | `bin/migrate-v1.php` | migration vers le stockage multi-collections (`--apply`, `--rollback=<id>`) |
 | `bin/migrate-v2.php` | complète les fichiers V1 (`users.json`, `settings.json`, `usage.json`) (`--apply`, `--rollback=<id>`) |
+| `bin/migrate-v3.php` | migration V3 : autorisations, adresses e-mail, jetons (`--apply`, `--rollback=<id>`) |
+| `app/{Permissions,Invitations,Tokens,ReadOnlyException}.php` | V3 : rôles par collection, invitations, jetons à usage unique, refus d'écriture en lecture seule |
+| `app/Mail.php` | V3 : e-mails transactionnels (invitation, vérification, mot de passe oublié), SMTP via PHPMailer ou journalisation |
+| `vendor/phpmailer/` | V3 : bibliothèque SMTP embarquée (PHPMailer 6.9.3, licence LGPL, aucun Composer requis sur l'hébergement) |
+| `assets/share.js` | V3 : page « Partage » (inviter, renvoyer, annuler, retirer un lecteur) |
 | `bin/backup-media.php` | archive périodique des médias par collection (`--dry-run`, `--no-originals`, `--collection=<uuid>`, `--keep=<n>`) |
 | `.htaccess` | routage Apache, refus des dossiers privés, en-têtes, cache des assets |
 | `deploy/` | modèle `.user.ini` pour Infomaniak |
@@ -389,6 +395,58 @@ renvoyés par l'API), jamais des montants facturés.
   cumuls ; `--rollback=<id>` restaure l'état antérieur. Relancer `--apply` ne
   modifie rien de plus.
 
+## Partage en lecture seule (V3)
+
+- **rôles par collection** (`app/Permissions.php`, `var/permissions.json`) : un
+  compte peut être `manager` (gestionnaire, tous les droits) ou `reader`
+  (lecteur : consultation seule) sur une collection. Le propriétaire d'origine
+  est `manager` par défaut, sans entrée explicite obligatoire. Un compte peut
+  désormais consulter plusieurs collections ; `Auth::collections()` et le
+  sélecteur `#collection-switch` les listent, `Auth::selectCollection()`
+  n'accepte que celles autorisées côté serveur.
+- **lecture seule** : `Context::assertWrite()` refuse toute écriture pour un
+  lecteur (`ReadOnlyException` → HTTP 403 `reason=read_only`) : ajout ou
+  modification d'album, import, valorisation, réglages, personnalisation,
+  sauvegardes, restauration, partage. L'interface masque les actions
+  interdites (`#readonly-badge`) et désactive les réglages d'affichage.
+  `Account::summary()` neutralise statistiques, quotas et stockage pour un
+  lecteur ; `Account::usage()` lève la même exception.
+- **invitations** (`app/Invitations.php`, `var/invitations.json`) : depuis la
+  page « Partage » (`/share`), le gestionnaire invite une personne par e-mail
+  (48 h par défaut, `security.invitation_hours`). Si un compte vérifié existe
+  déjà, l'accès `reader` est accordé directement ; sinon un lien à usage unique
+  est envoyé, et son acceptation crée le compte (`Users::register()`,
+  identifiant = e-mail, e-mail considéré comme vérifié). La page `/invitation`
+  gère les trois cas : nouveau compte, compte existant, rappel. Renvoyer,
+  annuler une invitation, retirer un lecteur sont possibles ; le gestionnaire
+  propriétaire ne peut pas être retiré. Les invitations expirées restent
+  listées avec `status='expired'`.
+- **e-mails** (`app/Mail.php`) : modèles `invitation`, `invitation_existing`,
+  `verify_email`, `reset_password`. Le transport se configure dans
+  `config/config.php` (`mail`), jamais dans le dépôt : `transport` = `auto`
+  (SMTP si un hôte et un expéditeur sont renseignés, sinon journalisation),
+  `smtp` (forcé) ou `null` (aucun envoi réel). Les URL des liens sont validées
+  (`https?://` uniquement, sinon retirées du message). PHPMailer est embarqué
+  sous `vendor/phpmailer/` : aucun Composer sur Infomaniak.
+- **mot de passe oublié et vérification d'adresse** (`app/Tokens.php`,
+  `var/tokens.json`) : jetons aléatoires de 32 octets, stockés hachés en
+  SHA-256, à usage unique et avec échéance (`security.reset_minutes`,
+  `security.verify_hours`) ; l'émission d'un nouveau jeton invalide les
+  précédents du même type. Pages publiques `/forgot`, `/reset`, `/verify-email`
+  (la page `/forgot` répond toujours de la même façon pour ne pas révéler
+  l'existence d'un compte). Un compte doit avoir une adresse vérifiée avant de
+  pouvoir recevoir un lien de réinitialisation ou une invitation.
+- **compte** : `/api/account/identity` expose `collection_role`, `can_write`,
+  `read_only` ; `/api/account/email` et `/api/account/email/resend` permettent
+  de renseigner puis vérifier son adresse. L'administration (`/admin`) affiche
+  aussi l'adresse et son état de vérification, sans ouvrir l'accès au contenu
+  des collections.
+- **migration** (`bin/migrate-v3.php`) : idempotente, simulation par défaut ;
+  `--apply` sauvegarde dans `var/backups/migration-v3-<id>/`, crée
+  `var/permissions.json` (grant `manager` pour chaque collection existante),
+  renseigne `email`/`email_verified_at` si besoin et prépare `invitations.json`
+  et `tokens.json` ; `--rollback=<id>` restaure l'état antérieur.
+
 ## Données
 
 `var/collections/<uuid>/albums.json` — un objet par album :
@@ -601,6 +659,14 @@ ignorés : la collection est toujours celle du compte connecté.
   contrôlés, noms de fichiers générés (jamais ceux du client) ;
 - CSRF sur toutes les modifications et suppressions ;
 - sauvegarde ZIP récupérable en un clic depuis l'interface.
+- V3 : rôle vérifié à chaque requête (`Permissions::roleFor` côté serveur), refus
+  d'écriture pour un lecteur (`Context::assertWrite`), sélection de collection
+  contrôlée (`Auth::selectCollection`), invitations et jetons à usage unique
+  stockés hachés, adresse e-mail unique et vérifiée, aucune inscription
+  publique ; les liens des e-mails sont limités à `http(s)` et échappés ;
+  l'envoi SMTP est journalisé sans les identifiants ; un changement de mot de
+  passe ou une désactivation invalide les sessions (`session_epoch`) et les
+  jetons en cours de validité (`Tokens::invalidate`).
 
 ## Limites connues
 
@@ -609,10 +675,11 @@ ignorés : la collection est toujours celle du compte connecté.
 - la discographie dépend de MusicBrainz : pas de genres pour certains artistes,
   pochettes souvent absentes, réponses parfois partielles (503) — sans impact
   sur la saisie manuelle, qui reste toujours possible.
-- multi-utilisateur (V2) : pas d'inscription publique, pas de connexion Google,
-  pas de collection partagée entre plusieurs comptes, pas d'invitation par
-  e-mail, pas de paiement des consommations IA ; une seule collection par
-  compte ; la clé API reste commune et côté serveur. Les coûts affichés sont
+- multi-utilisateur (V2/V3) : pas d'inscription publique ni de connexion Google,
+  pas de paiement des consommations IA ; partage en lecture seule uniquement
+  (pas d'édition collaborative) ; une seule collection créée par compte
+  (plusieurs collections consultables possibles via invitation) ; la clé API
+  reste commune et côté serveur. Les coûts affichés sont
   des **estimations** calculées à partir des tarifs configurés et des tokens
   retournés par l'API, pas des montants réellement facturés ;
 - les sauvegardes médias (`bin/backup-media.php`) et les sauvegardes JSON par

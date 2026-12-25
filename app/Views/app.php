@@ -6,7 +6,8 @@ declare(strict_types=1);
 /** @var string $csrf */
 /** @var string $appName */
 /** @var array{login:string,display_name:string,role:string,is_admin:bool,ai_enabled:bool} $user */
-/** @var string $collectionName */
+/** @var array{id:string,name:string,role:string,can_write:bool,read_only:bool} $collection */
+/** @var list<array{id:string,name:string,manager:string,role:string}> $collections */
 /** @var array{version:int,owners:list<string>,categories:list<string>,styles:list<string>,display:array{cover_size:int,view:string,sort:string,value_dir:string,resolution:?string}} $settings */
 
 use Vinyle\View;
@@ -27,7 +28,8 @@ use Vinyle\View;
             'basePath' => rtrim((string) \Vinyle\Config::get('app.base_path', ''), '/'),
             'total' => $counters['total'],
             'user' => $user,
-            'collection' => $collectionName,
+            'collection' => $collection,
+            'collections' => $collections,
             'settings' => $settings,
         ], JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE) ?>;
     </script>
@@ -38,10 +40,16 @@ use Vinyle\View;
     <header class="bar">
         <div class="bar-top">
             <h1><?= View::escape($appName) ?></h1>
+            <p class="readonly-badge" id="readonly-badge" hidden>Lecture seule</p>
             <p class="count" id="count" aria-live="polite"></p>
             <button type="button" class="icon" id="open-menu" aria-label="Menu">
                 <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
             </button>
+        </div>
+
+        <div class="collection-bar" id="collection-bar" hidden>
+            <label for="collection-switch">Collection</label>
+            <select id="collection-switch"></select>
         </div>
 
         <div class="search">

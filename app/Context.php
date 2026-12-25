@@ -35,13 +35,27 @@ final class Context
             return self::$forced;
         }
 
-        $user = Auth::user();
-        $id = $user['collection_id'] ?? null;
+        $id = Auth::collectionId();
         if (!self::valid($id)) {
             throw new RuntimeException('Aucune collection associée à ce compte.');
         }
 
         return $id;
+    }
+
+    /**
+     * Refuse une opération d'écriture lorsque le compte n'est que lecteur de la
+     * collection courante (contrôle serveur centralisé).
+     */
+    public static function assertWrite(): void
+    {
+        if (self::$forced !== null) {
+            return;
+        }
+        Auth::user();
+        if (!Auth::canWrite()) {
+            throw new ReadOnlyException('Collection en lecture seule : cette action est réservée à son gestionnaire.');
+        }
     }
 
     public static function exists(): bool

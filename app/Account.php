@@ -25,8 +25,14 @@ final class Account
         }
 
         $collectionId = (string) ($user['collection_id'] ?? '');
+        try {
+            $collectionId = Context::id();
+        } catch (RuntimeException) {
+            // Compte sans collection : la session reste utilisable pour « Mon compte ».
+        }
         $collection = Collections::find($collectionId);
-        $albums = Collection::albums();
+        $reader = Auth::collectionRole() === Permissions::READER;
+        $albums = $reader ? [] : Collection::albums();
         $pending = 0;
         foreach ($albums as $album) {
             if (($album['status'] ?? '') !== Collection::VALIDATED) {
@@ -46,10 +52,48 @@ final class Account
                 'validated' => count($albums) - $pending,
                 'pending' => $pending,
             ],
-            'storage' => self::storage($collectionId),
-            'quota' => Quota::status($user),
-            'usage' => Usage::report(),
-            'settings' => Settings::read($collectionId),
+            'storage' => ($reader || $collectionId === '') ? [
+                'bytes' => 0, 'used_mb' => 0.0, 'files' => 0,
+                'media' => [
+                    'originals' => ['files' => 0, 'bytes' => 0],
+                    'covers' => ['files' => 0, 'bytes' => 0],
+                    'thumbs' => ['files' => 0, 'bytes' => 0],
+                ],
+                'backups' => ['files' => 0, 'bytes' => 0],
+                'json_bytes' => 0,
+            ] : self::storage($collectionId),
+            // Un lecteur ne consulte ni les quotas du gestionnaire ni la consommation IA.
+            'quota' => $reader ? null : Quota::status($user),
+            'usage' => $reader ? null : Usage::report(),
+            'settings' => $collectionId === '' ? Settings::defaults() : Settings::read($collectionId),
+        ];
+    }
+
+    /**
+     * Identité complète du compte connecté (e-mail, vérification, accès).
+     *
+     * @return array<string, mixed>
+     */
+    public static function identity(): array
+    {
+        $user = Auth::user();
+        if ($user === null) {
+            throw new RuntimeException('Session expirée.');
+        }
+        $role = Auth::collectionRole();
+
+        return [
+            'id' => (string) $user['id'],
+            'login' => (string) $user['login'],
+            'display_name' => (string) $user['display_name'],
+            'email' => (string) ($user['email'] ?? ''),
+            'email_verified' => ($user['email_verified_at'] ?? null) !== null,
+            'role' => (string) $user['role'],
+            'is_admin' => Auth::isAdmin(),
+            'collection_role' => $role,
+            'can_write' => $role === Permissions::MANAGER,
+            'read_only' => $role === Permissions::READER,
+            'must_change_password' => Auth::mustChangePassword(),
         ];
     }
 
@@ -59,6 +103,10 @@ final class Account
         $user = Auth::user();
         if ($user === null) {
             throw new \RuntimeException('Session expirée.');
+        }
+
+        if (Auth::collectionRole() === Permissions::READER) {
+            throw new ReadOnlyException('Les statistiques de consommation ne sont pas accessibles en lecture seule.');
         }
 
         return [

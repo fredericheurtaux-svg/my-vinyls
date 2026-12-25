@@ -6,6 +6,10 @@
     const basePath = boot.basePath || '';
     const account = boot.user || {};
     let csrf = boot.csrf || '';
+    const collectionInfo = boot.collection && typeof boot.collection === 'object' ? boot.collection : {};
+    const collections = Array.isArray(boot.collections) ? boot.collections : [];
+    const readOnly = collectionInfo.read_only === true || collectionInfo.can_write === false;
+    const collectionId = String(collectionInfo.id || '');
 
     // Préférences d'affichage : le stockage local prime, sinon celles de la collection.
     const serverDisplay = (boot.settings && boot.settings.display) || {};
@@ -253,7 +257,7 @@
         if (albums.length === 0) {
             empty.hidden = false;
             empty.textContent = state.albums.length === 0
-                ? 'La collection est vide. Commencez par ajouter des vinyles.'
+                ? (readOnly ? 'Cette collection est vide.' : 'La collection est vide. Commencez par ajouter des vinyles.')
                 : 'Aucun album ne correspond à cette recherche.';
         } else {
             empty.hidden = true;
@@ -380,23 +384,23 @@
                 ${album.owner ? `<p class="muted">${esc(album.owner)}</p>` : ''}
                 ${pending ? '<p class="alert">Résultat à vérifier avant validation.</p>' : ''}
                 <div class="actions">
-                    <button type="button" class="primary" data-action="edit">Modifier</button>
+                    ${readOnly ? '' : `<button type="button" class="primary" data-action="edit">Modifier</button>
                     ${pending ? '<button type="button" class="ghost" data-action="validate">Valider</button>' : ''}
-                    <button type="button" class="ghost" data-action="delete">Supprimer</button>
+                    <button type="button" class="ghost" data-action="delete">Supprimer</button>`}
                 </div>
                 <details>
                     <summary>Valorisation</summary>
                     <p>${value !== null
                         ? `${esc(euroText(market.low_eur ?? value))} – ${esc(euroText(market.high_eur ?? value))} · moyenne ${esc(euroText(value))}`
                         : 'Non valorisé'}</p>
-                    <form class="stack" id="market-form">
+                    ${readOnly ? '' : `<form class="stack" id="market-form">
                         <label>Valeur basse (€)<input type="number" name="low" min="0" step="0.01" inputmode="decimal" value="${esc(market.low_eur ?? '')}"></label>
                         <label>Valeur haute (€)<input type="number" name="high" min="0" step="0.01" inputmode="decimal" value="${esc(market.high_eur ?? '')}"></label>
                         <div class="actions">
                             <button type="submit" class="ghost">Enregistrer</button>
                             <span class="muted" id="market-state"></span>
                         </div>
-                    </form>
+                    </form>`}
                     ${market.checked_at ? `<p class="muted">Estimé le ${esc(formatDate(market.checked_at))}${market.source ? ` · ${esc(market.source)}` : ''}</p>` : ''}
                 </details>
                 <details>
@@ -410,14 +414,15 @@
                         <dt>MusicBrainz</dt><dd>${esc(album.musicbrainz_id || '—')}</dd>
                     </dl>
                 </details>
-                <details>
+                ${readOnly ? '' : `<details>
                     <summary>Diagnostic</summary>
                     ${diagnosticRows(album.analysis)}
-                </details>
+                </details>`}
             </div>
         `);
 
         sheet.querySelector('[data-close]').addEventListener('click', closeSheet);
+        if (readOnly) return;
         sheet.querySelector('[data-action="edit"]').addEventListener('click', () => openEditor(album));
         const validate = sheet.querySelector('[data-action="validate"]');
         if (validate) validate.addEventListener('click', () => validateAlbum(album));
@@ -1150,6 +1155,10 @@
 
     function renderResume(imports) {
         const node = $('#resume');
+        if (readOnly) {
+            node.hidden = true;
+            return;
+        }
         const open = (imports || []).filter((item) => item.progress && item.progress.remaining > 0);
         if (open.length === 0) {
             node.hidden = true;
@@ -1207,6 +1216,7 @@
     }
 
     function setSelecting(on) {
+        if (readOnly) return;
         state.selecting = on;
         if (!on) state.selected.clear();
         render();
@@ -1541,6 +1551,19 @@
         const admin = account.is_admin
             ? `<li><a href="${basePath}/admin">Administration des comptes</a></li>`
             : '';
+        const writeItems = readOnly ? '' : `
+                    <li><button type="button" id="menu-select">${state.selecting ? 'Quitter la sélection' : 'Sélectionner des vinyles'}</button></li>
+                    <li><button type="button" id="menu-value"${disabled}>Valoriser la sélection<span class="hint">${esc(aiHint || hint)}</span></button></li>
+                    <li><button type="button" id="menu-owner"${disabled}>Affecter un propriétaire<span class="hint">${esc(hint)}</span></button></li>
+                    <li><button type="button" id="menu-speed"${empty}>Définir le type (33T / 45T)<span class="hint">${esc(hint)}</span></button></li>
+                    <li><button type="button" id="menu-revalue"${aiOff ? ' disabled' : ''}>Revaloriser la collection<span class="hint">${esc(aiHint || (state.albums.length === 1 ? '1 vinyle' : `${number.format(state.albums.length)} vinyles`))}</span></button></li>
+                    <li><button type="button" id="menu-diagnostic">Réglages et diagnostic</button></li>
+                    <li><button type="button" id="menu-customize">Personnaliser ma collection</button></li>
+                    <li><button type="button" id="menu-backup">Exporter, sauvegarder, restaurer</button></li>
+                    <li><a href="${basePath}/share">Partager ma collection</a></li>`;
+        const readOnlyNote = readOnly
+            ? '<li class="menu-note muted">Lecture seule : consultation de la collection uniquement.</li>'
+            : '';
 
         openSheet(`
             <div class="sheet-head">
@@ -1550,15 +1573,9 @@
             <div class="sheet-body">
                 <p class="menu-account muted">${esc(name)}</p>
                 <ul class="menu">
-                    <li><button type="button" id="menu-select">${state.selecting ? 'Quitter la sélection' : 'Sélectionner des vinyles'}</button></li>
-                    <li><button type="button" id="menu-value"${disabled}>Valoriser la sélection<span class="hint">${esc(aiHint || hint)}</span></button></li>
-                    <li><button type="button" id="menu-owner"${disabled}>Affecter un propriétaire<span class="hint">${esc(hint)}</span></button></li>
-                    <li><button type="button" id="menu-speed"${empty}>Définir le type (33T / 45T)<span class="hint">${esc(hint)}</span></button></li>
-                    <li><button type="button" id="menu-revalue"${aiOff ? ' disabled' : ''}>Revaloriser la collection<span class="hint">${esc(aiHint || (state.albums.length === 1 ? '1 vinyle' : `${number.format(state.albums.length)} vinyles`))}</span></button></li>
-                    <li><button type="button" id="menu-diagnostic">Réglages et diagnostic</button></li>
+                    ${readOnlyNote}
+                    ${writeItems}
                     <li><button type="button" id="menu-account">Mon compte</button></li>
-                    <li><button type="button" id="menu-customize">Personnaliser ma collection</button></li>
-                    <li><button type="button" id="menu-backup">Exporter, sauvegarder, restaurer</button></li>
                     ${admin}
                     <li><a href="${basePath}/password">Changer mon mot de passe</a></li>
                     <li><button type="button" id="menu-logout" class="danger">Se déconnecter</button></li>
@@ -1567,19 +1584,23 @@
         `);
 
         sheet.querySelector('[data-close]').addEventListener('click', closeSheet);
-        sheet.querySelector('#menu-select').addEventListener('click', () => {
+        const on = (selector, handler) => {
+            const node = sheet.querySelector(selector);
+            if (node) node.addEventListener('click', handler);
+        };
+        on('#menu-select', () => {
             setSelecting(!state.selecting);
             if (state.selecting) closeSheet();
         });
-        sheet.querySelector('#menu-value').addEventListener('click', openValuation);
-        sheet.querySelector('#menu-owner').addEventListener('click', openOwnerAssign);
-        sheet.querySelector('#menu-speed').addEventListener('click', openSpeedAssign);
-        sheet.querySelector('#menu-revalue').addEventListener('click', openRevaluation);
-        sheet.querySelector('#menu-diagnostic').addEventListener('click', openDiagnostic);
-        sheet.querySelector('#menu-account').addEventListener('click', openAccount);
-        sheet.querySelector('#menu-customize').addEventListener('click', openCustomize);
-        sheet.querySelector('#menu-backup').addEventListener('click', openBackupPanel);
-        sheet.querySelector('#menu-logout').addEventListener('click', logout);
+        on('#menu-value', openValuation);
+        on('#menu-owner', openOwnerAssign);
+        on('#menu-speed', openSpeedAssign);
+        on('#menu-revalue', openRevaluation);
+        on('#menu-diagnostic', openDiagnostic);
+        on('#menu-account', openAccount);
+        on('#menu-customize', openCustomize);
+        on('#menu-backup', openBackupPanel);
+        on('#menu-logout', logout);
     }
 
     // --- Réglages et diagnostic ---------------------------------------------
@@ -1669,6 +1690,8 @@
         }
         const display = Object.assign({}, state.settings.display || {}, patch);
         state.settings.display = display;
+        // Un lecteur ne peut pas enregistrer de préférences côté serveur : le stockage local suffit.
+        if (readOnly) return;
         clearTimeout(displayTimer);
         displayTimer = setTimeout(() => {
             request('/api/settings', { method: 'PATCH', body: { display } })
@@ -1821,10 +1844,15 @@
             <div class="sheet-body" id="account-body"><p class="muted">Chargement…</p></div>
         `);
         sheet.querySelector('[data-close]').addEventListener('click', closeSheet);
-        request('/api/account')
-            .then((data) => {
+        Promise.all([request('/api/account'), request('/api/account/identity')])
+            .then(([data, identityData]) => {
                 const body = sheet.querySelector('#account-body');
-                if (body) renderAccount(body, data.account);
+                if (!body) return;
+                const refresh = (identity) => {
+                    const current = sheet.querySelector('#account-body');
+                    if (current) renderAccount(current, data.account, identity, refresh);
+                };
+                refresh(identityData.identity || null);
             })
             .catch((failure) => {
                 const body = sheet.querySelector('#account-body');
@@ -1832,73 +1860,181 @@
             });
     }
 
-    function renderAccount(body, summary) {
+    function emailSectionHtml(identity) {
+        if (!identity) return '';
+        const email = identity.email || '';
+        const status = email === ''
+            ? "Aucune adresse enregistrée. Elle est nécessaire pour réinitialiser votre mot de passe."
+            : (identity.email_verified ? 'Adresse vérifiée.' : 'Adresse non vérifiée : confirmez-la depuis l’e-mail reçu.');
+        return `
+            <h3 class="section">Adresse e-mail</h3>
+            <form id="email-form" class="admin-form">
+                <label class="field">Adresse e-mail
+                    <input id="account-email" type="email" maxlength="190" autocomplete="email" value="${esc(email)}">
+                </label>
+                <p class="field-hint">${esc(status)}</p>
+                <div class="actions">
+                    <button type="submit" class="ghost">Enregistrer l’adresse</button>
+                    ${email !== '' && !identity.email_verified ? '<button type="button" id="email-resend" class="ghost">Renvoyer la vérification</button>' : ''}
+                </div>
+                <p id="email-message" class="field-hint" hidden></p>
+            </form>
+        `;
+    }
+
+    function wireEmailSection(body, refresh) {
+        const form = body.querySelector('#email-form');
+        if (!form) return;
+        const message = body.querySelector('#email-message');
+        const show = (text) => {
+            if (!message) return;
+            message.hidden = false;
+            message.textContent = text;
+        };
+        form.addEventListener('submit', async (event) => {
+            event.preventDefault();
+            const input = body.querySelector('#account-email');
+            const email = input.value.trim();
+            if (email === '') {
+                show('Adresse e-mail requise.');
+                return;
+            }
+            try {
+                const data = await request('/api/account/email', { method: 'POST', body: { email } });
+                if (refresh) refresh(data.identity || null);
+                const fresh = sheet.querySelector('#account-body');
+                const freshMessage = fresh && fresh.querySelector('#email-message');
+                if (freshMessage) {
+                    freshMessage.hidden = false;
+                    freshMessage.textContent = data.sent
+                        ? 'Un e-mail de vérification a été envoyé.'
+                        : 'Adresse enregistrée, mais l’envoi d’e-mail n’est pas disponible pour le moment.';
+                }
+            } catch (failure) {
+                show(failure.message);
+            }
+        });
+        const resend = body.querySelector('#email-resend');
+        if (resend) {
+            resend.addEventListener('click', async () => {
+                try {
+                    const data = await request('/api/account/email/resend', { method: 'POST', body: {} });
+                    if (refresh) refresh(data.identity || null);
+                    const fresh = sheet.querySelector('#account-body');
+                    const freshMessage = fresh && fresh.querySelector('#email-message');
+                    if (freshMessage) {
+                        freshMessage.hidden = false;
+                        freshMessage.textContent = data.sent
+                            ? 'Un nouvel e-mail de vérification a été envoyé.'
+                            : 'L’envoi d’e-mail n’est pas disponible pour le moment.';
+                    }
+                } catch (failure) {
+                    show(failure.message);
+                }
+            });
+        }
+    }
+
+    function renderAccount(body, summary, identity, refresh) {
         const user = summary.user || {};
         const collection = summary.collection || {};
         const albums = summary.albums || {};
         const storage = summary.storage || {};
         const quota = summary.quota || {};
         const usage = summary.usage || {};
-        const presets = (state.meta && state.meta.presets) || [];
-        const resolution = (user.preferences && user.preferences.resolution) || (state.meta && state.meta.default_resolution) || '';
-        const resolutionOptions = presets.map((preset) => `<option value="${esc(preset.name)}"${preset.name === resolution ? ' selected' : ''}>${esc(preset.label || preset.name)}</option>`).join('');
         const created = user.created_at ? formatDate(user.created_at) : '—';
         const lastLogin = user.last_login_at ? formatDate(user.last_login_at) : 'jamais';
+        const roleLabel = readOnly
+            ? 'Lecteur (lecture seule)'
+            : (user.role === 'admin' ? 'Administrateur du site' : 'Gestionnaire de collection');
 
-        body.innerHTML = `
-            <dl class="account-info">
-                <dt>Identifiant</dt><dd>${esc(user.login || '—')}</dd>
-                <dt>Rôle</dt><dd>${user.role === 'admin' ? 'Administrateur du site' : 'Gestionnaire de collection'}</dd>
-                <dt>Collection</dt><dd>${esc(collection.name || 'Ma collection')}</dd>
-                <dt>Vinyles</dt><dd>${number.format((albums.total || state.albums.length || 0))}${Number(albums.pending) ? ` · ${number.format(albums.pending)} à valider` : ''}</dd>
-                <dt>Stockage utilisé</dt><dd>${formatBytes(storage.bytes || 0)} · ${number.format(storage.files || 0)} fichier${Number(storage.files) > 1 ? 's' : ''}</dd>
-                <dt>Compte créé le</dt><dd>${esc(created)}</dd>
-                <dt>Dernière connexion</dt><dd>${esc(lastLogin)}</dd>
-            </dl>
+        if (readOnly) {
+            body.innerHTML = `
+                <dl class="account-info">
+                    <dt>Identifiant</dt><dd>${esc(user.login || '—')}</dd>
+                    <dt>Rôle</dt><dd>${esc(roleLabel)}</dd>
+                    <dt>Collection</dt><dd>${esc(collection.name || collectionInfo.name || '—')}</dd>
+                    <dt>Vinyles</dt><dd>${number.format(state.albums.length)}</dd>
+                    <dt>Compte créé le</dt><dd>${esc(created)}</dd>
+                    <dt>Dernière connexion</dt><dd>${esc(lastLogin)}</dd>
+                </dl>
+                ${emailSectionHtml(identity)}
+                <h3 class="section">Mes préférences</h3>
+                <form id="account-form" class="admin-form">
+                    <label class="field">Nom affiché
+                        <input id="account-name" type="text" maxlength="80" value="${esc(user.display_name || '')}" required>
+                    </label>
+                    <div class="actions">
+                        <button type="submit" class="primary">Enregistrer</button>
+                        <a class="ghost link-button" role="button" href="${basePath}/password">Changer mon mot de passe</a>
+                    </div>
+                    <p id="account-message" class="field-hint" hidden></p>
+                </form>
+                <p class="muted">Les statistiques de consommation et les quotas sont réservés au gestionnaire de la collection.</p>
+            `;
+        } else {
+            const presets = (state.meta && state.meta.presets) || [];
+            const resolution = (user.preferences && user.preferences.resolution) || (state.meta && state.meta.default_resolution) || '';
+            const resolutionOptions = presets.map((preset) => `<option value="${esc(preset.name)}"${preset.name === resolution ? ' selected' : ''}>${esc(preset.label || preset.name)}</option>`).join('');
 
-            <h3 class="section">Quotas</h3>
-            <div id="account-quotas" class="meters">${metersHtml(quota)}</div>
-            <div id="account-quota-notes">${quotaNotices(quota)}</div>
+            body.innerHTML = `
+                <dl class="account-info">
+                    <dt>Identifiant</dt><dd>${esc(user.login || '—')}</dd>
+                    <dt>Rôle</dt><dd>${esc(roleLabel)}</dd>
+                    <dt>Collection</dt><dd>${esc(collection.name || 'Ma collection')}</dd>
+                    <dt>Vinyles</dt><dd>${number.format((albums.total || state.albums.length || 0))}${Number(albums.pending) ? ` · ${number.format(albums.pending)} à valider` : ''}</dd>
+                    <dt>Stockage utilisé</dt><dd>${formatBytes(storage.bytes || 0)} · ${number.format(storage.files || 0)} fichier${Number(storage.files) > 1 ? 's' : ''}</dd>
+                    <dt>Compte créé le</dt><dd>${esc(created)}</dd>
+                    <dt>Dernière connexion</dt><dd>${esc(lastLogin)}</dd>
+                </dl>
+                ${emailSectionHtml(identity)}
 
-            <h3 class="section">Consommation des API</h3>
-            <label class="field">Mois
-                <select id="account-month">${monthOptions(usage)}</select>
-            </label>
-            <div id="account-usage">${usageReportHtml(usage)}</div>
+                <h3 class="section">Quotas</h3>
+                <div id="account-quotas" class="meters">${metersHtml(quota)}</div>
+                <div id="account-quota-notes">${quotaNotices(quota)}</div>
 
-            <h3 class="section">Mes préférences</h3>
-            <form id="account-form" class="admin-form">
-                <label class="field">Nom affiché
-                    <input id="account-name" type="text" maxlength="80" value="${esc(user.display_name || '')}" required>
+                <h3 class="section">Consommation des API</h3>
+                <label class="field">Mois
+                    <select id="account-month">${monthOptions(usage)}</select>
                 </label>
-                <label class="field">Résolution de reconnaissance
-                    <select id="account-resolution">${resolutionOptions}</select>
-                </label>
-                <p class="field-hint">Cette résolution est la valeur proposée par défaut lors d’un import.</p>
-                <div class="actions">
-                    <button type="submit" class="primary">Enregistrer</button>
-                    <a class="ghost link-button" role="button" href="${basePath}/password">Changer mon mot de passe</a>
-                </div>
-                <p id="account-message" class="field-hint" hidden></p>
-            </form>
-        `;
+                <div id="account-usage">${usageReportHtml(usage)}</div>
 
-        const monthSelect = body.querySelector('#account-month');
-        monthSelect.addEventListener('change', async () => {
-            const message = body.querySelector('#account-message');
-            try {
-                const data = await request(`/api/account/usage?month=${encodeURIComponent(monthSelect.value)}`);
-                body.querySelector('#account-usage').innerHTML = usageReportHtml(data.usage);
-                body.querySelector('#account-quotas').innerHTML = metersHtml(data.quota);
-                body.querySelector('#account-quota-notes').innerHTML = quotaNotices(data.quota);
-                if (message) message.hidden = true;
-            } catch (failure) {
-                if (message) {
-                    message.hidden = false;
-                    message.textContent = failure.message;
+                <h3 class="section">Mes préférences</h3>
+                <form id="account-form" class="admin-form">
+                    <label class="field">Nom affiché
+                        <input id="account-name" type="text" maxlength="80" value="${esc(user.display_name || '')}" required>
+                    </label>
+                    <label class="field">Résolution de reconnaissance
+                        <select id="account-resolution">${resolutionOptions}</select>
+                    </label>
+                    <p class="field-hint">Cette résolution est la valeur proposée par défaut lors d’un import.</p>
+                    <div class="actions">
+                        <button type="submit" class="primary">Enregistrer</button>
+                        <a class="ghost link-button" role="button" href="${basePath}/password">Changer mon mot de passe</a>
+                    </div>
+                    <p id="account-message" class="field-hint" hidden></p>
+                </form>
+            `;
+
+            const monthSelect = body.querySelector('#account-month');
+            monthSelect.addEventListener('change', async () => {
+                const message = body.querySelector('#account-message');
+                try {
+                    const data = await request(`/api/account/usage?month=${encodeURIComponent(monthSelect.value)}`);
+                    body.querySelector('#account-usage').innerHTML = usageReportHtml(data.usage);
+                    body.querySelector('#account-quotas').innerHTML = metersHtml(data.quota);
+                    body.querySelector('#account-quota-notes').innerHTML = quotaNotices(data.quota);
+                    if (message) message.hidden = true;
+                } catch (failure) {
+                    if (message) {
+                        message.hidden = false;
+                        message.textContent = failure.message;
+                    }
                 }
-            }
-        });
+            });
+        }
+
+        wireEmailSection(body, refresh);
 
         body.querySelector('#account-form').addEventListener('submit', async (event) => {
             event.preventDefault();
@@ -1906,13 +2042,10 @@
             state.busy = true;
             const message = body.querySelector('#account-message');
             try {
-                const data = await request('/api/account', {
-                    method: 'PATCH',
-                    body: {
-                        display_name: body.querySelector('#account-name').value.trim(),
-                        preferences: { resolution: body.querySelector('#account-resolution').value },
-                    },
-                });
+                const payload = { display_name: body.querySelector('#account-name').value.trim() };
+                const resolutionSelect = body.querySelector('#account-resolution');
+                if (resolutionSelect) payload.preferences = { resolution: resolutionSelect.value };
+                const data = await request('/api/account', { method: 'PATCH', body: payload });
                 account.display_name = data.account.user.display_name;
                 if (message) {
                     message.hidden = false;
@@ -1944,6 +2077,7 @@
     }
 
     function openCustomize() {
+        if (readOnly) return;
         openSheet(`
             <div class="sheet-head">
                 <h2>Personnaliser ma collection</h2>
@@ -2079,6 +2213,7 @@
     }
 
     async function dropSetting(body, kind, name, reassign) {
+        if (readOnly) return;
         try {
             if (kind === 'style') {
                 const key = LIST_KINDS[kind].key;
@@ -2104,6 +2239,7 @@
     // --- Exports, sauvegarde et restauration -------------------------------
 
     function openBackupPanel() {
+        if (readOnly) return;
         openSheet(`
             <div class="sheet-head">
                 <h2>Exporter, sauvegarder, restaurer</h2>
@@ -2334,8 +2470,44 @@
         });
     }
 
+    function initCollection() {
+        if (readOnly) {
+            document.body.classList.add('is-readonly');
+            const badge = $('#readonly-badge');
+            if (badge) badge.hidden = false;
+            ['#add', '#toggle-select'].forEach((selector) => {
+                const node = $(selector);
+                if (node) node.hidden = true;
+            });
+        }
+        const bar = $('#collection-bar');
+        const select = $('#collection-switch');
+        if (!bar || !select || collections.length <= 1) return;
+        select.innerHTML = collections.map((item) => {
+            const role = item.role === 'manager' ? 'Gestionnaire' : 'Lecture seule';
+            const manager = item.manager ? ` — ${esc(item.manager)}` : '';
+            return `<option value="${esc(item.id)}"${item.id === collectionId ? ' selected' : ''}>${esc(item.name)}${manager} (${role})</option>`;
+        }).join('');
+        bar.hidden = false;
+        select.addEventListener('change', async () => {
+            const target = select.value;
+            if (!target || target === collectionId) return;
+            select.disabled = true;
+            try {
+                await request('/api/collection/select', { method: 'POST', body: { id: target } });
+                purgePrivate();
+                window.location.reload();
+            } catch (failure) {
+                select.disabled = false;
+                select.value = collectionId;
+                window.alert(failure.message);
+            }
+        });
+    }
+
     async function bootApp() {
         wire();
+        initCollection();
         // Le navigateur peut restaurer le champ de recherche sans émettre d'événement
         // (retour arrière, rechargement) : on repart de la valeur réellement affichée.
         const search = $('#search');

@@ -16,7 +16,19 @@ final class Api
     {
         $provider = Ai\Factory::create();
         $user = Auth::user();
-        $collection = $user === null ? null : Collections::find((string) $user['collection_id']);
+        $role = Auth::collectionRole();
+        $canWrite = $role === Permissions::MANAGER;
+        $selected = Auth::collectionId();
+        $collection = $selected === null ? null : Collections::find($selected);
+        $collections = [];
+        foreach (Auth::collections() as $item) {
+            $collections[] = [
+                'id' => $item['id'],
+                'name' => $item['name'],
+                'manager' => $item['manager'],
+                'role' => $item['role'],
+            ];
+        }
 
         Response::json([
             'app' => [
@@ -34,6 +46,10 @@ final class Api
                 'id' => $collection['id'],
                 'name' => $collection['name'],
             ],
+            'collection_role' => $role,
+            'can_write' => $canWrite,
+            'read_only' => $role === Permissions::READER,
+            'collections' => $collections,
             'presets' => Presets::list(),
             'default_resolution' => Presets::resolve(null),
             'provider' => $provider->name(),
@@ -65,6 +81,7 @@ final class Api
      */
     public static function usage(): never
     {
+        Context::assertWrite();
         Response::json(Usage::summary());
     }
 
@@ -95,6 +112,7 @@ final class Api
 
     public static function createAlbum(): never
     {
+        Context::assertWrite();
         $payload = Request::payload();
         if (Text::clean($payload['artist'] ?? null) === null && Text::clean($payload['album'] ?? null) === null) {
             Response::error('Renseignez au moins un artiste ou un titre.');
@@ -105,6 +123,7 @@ final class Api
 
     public static function patchAlbum(string $id): never
     {
+        Context::assertWrite();
         $album = Collection::update($id, Request::payload());
         if ($album === null) {
             throw new NotFoundException('Album introuvable.');
@@ -116,6 +135,7 @@ final class Api
     /** Affecte un même propriétaire à plusieurs albums en une seule écriture. */
     public static function assignOwner(): never
     {
+        Context::assertWrite();
         $payload = Request::payload();
         $ids = array_values(array_filter(
             array_map(static fn ($id): string => (string) $id, (array) ($payload['ids'] ?? [])),
@@ -135,6 +155,7 @@ final class Api
     /** Affecte un même type (33T ou 45T) à plusieurs albums en une seule écriture. */
     public static function assignSpeed(): never
     {
+        Context::assertWrite();
         $payload = Request::payload();
         $ids = array_values(array_filter(
             array_map(static fn ($id): string => (string) $id, (array) ($payload['ids'] ?? [])),
@@ -169,6 +190,7 @@ final class Api
      */
     public static function valueAlbums(): never
     {
+        Context::assertWrite();
         self::requireAi(Quota::VALUATION);
         $payload = Request::payload();
         $collectionScope = (string) ($payload['scope'] ?? 'selection') === 'collection';
@@ -264,6 +286,7 @@ final class Api
     public static function deleteAlbum(string $id): never
 
     {
+        Context::assertWrite();
         $removed = Collection::remove($id);
         if ($removed === null) {
             throw new NotFoundException('Album introuvable.');
@@ -277,6 +300,7 @@ final class Api
 
     public static function createImport(): never
     {
+        Context::assertWrite();
         self::requireAi();
         $state = Import::create();
 
@@ -295,6 +319,7 @@ final class Api
 
     public static function addPhoto(string $id): never
     {
+        Context::assertWrite();
         $file = Request::file('photo');
         if ($file === null) {
             Response::error('Aucune photo reçue.');
@@ -311,6 +336,7 @@ final class Api
 
     public static function analyzeNext(string $id): never
     {
+        Context::assertWrite();
         self::requireAi();
         $payload = Request::payload();
         $resolution = is_string($payload['resolution'] ?? null) ? $payload['resolution'] : null;
@@ -328,22 +354,26 @@ final class Api
 
     public static function closeImport(string $id): never
     {
+        Context::assertWrite();
         Response::json(['import' => Import::close($id)]);
     }
 
     public static function exportCsv(): never
     {
+        Context::assertWrite();
         Export::csv();
     }
 
     public static function exportJson(): never
     {
+        Context::assertWrite();
         Export::json();
     }
 
     /** Archive ZIP de la collection, des réglages et des photographies. */
     public static function backup(): never
     {
+        Context::assertWrite();
         $originals = (string) Request::query('originals', '1');
         Export::backup($originals !== '0');
     }
@@ -351,6 +381,7 @@ final class Api
     /** Les fonctionnalités IA peuvent être coupées pour un compte ou une catégorie. */
     public static function requireAi(string $category = Quota::RECOGNITION): void
     {
+        Context::assertWrite();
         $user = Auth::user();
         if ($user === null) {
             Response::error('Authentification requise.', 401);
