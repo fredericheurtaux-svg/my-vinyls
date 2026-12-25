@@ -21,6 +21,7 @@ use Vinyle\Auth;
 use Vinyle\Collection;
 use Vinyle\Collections;
 use Vinyle\Config;
+use Vinyle\Context;
 use Vinyle\Csrf;
 use Vinyle\DiscographyError;
 use Vinyle\Export;
@@ -685,7 +686,11 @@ if ($path === '/admin') {
 }
 
 if ($path === '/share') {
-    Context::assertWrite();
+    try {
+        Context::assertWrite();
+    } catch (ReadOnlyException) {
+        Response::html(View::render('not-found'), 403);
+    }
     $user = Auth::user();
     Response::html(View::render('share', [
         'csrf' => Csrf::token(),

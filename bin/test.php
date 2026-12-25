@@ -2332,6 +2332,27 @@ removeTree($sandbox2);
 removeTree($sandbox3);
 ob_end_flush();
 
+// --- Contrôleur frontal ---------------------------------------------------
+
+section('Contrôleur frontal · imports');
+
+// Toute classe du namespace Vinyle utilisée statiquement dans index.php doit
+// être importée (ou pleinement qualifiée), sinon erreur 500 « Class not found ».
+$controller = (string) file_get_contents(__DIR__ . '/../index.php');
+preg_match_all('/^use\s+Vinyle\\\\([A-Za-z0-9_]+)\s*;/m', $controller, $importMatches);
+$imported = array_flip($importMatches[1]);
+preg_match_all('/(?<![A-Za-z0-9_\\\\])([A-Z][A-Za-z0-9_]*)::/', $controller, $staticMatches);
+$missingImports = [];
+foreach (array_unique($staticMatches[1]) as $used) {
+    if (isset($imported[$used])) {
+        continue;
+    }
+    if (is_file(__DIR__ . '/../app/' . $used . '.php')) {
+        $missingImports[] = $used;
+    }
+}
+check('index.php · imports manquants', $missingImports, []);
+
 // --- Bilan ----------------------------------------------------------------
 
 echo "\n", str_repeat('-', 40), "\n";
