@@ -142,6 +142,14 @@ export SITE='exemple.ch' USER='moncompte' PASS='mon-mot-de-passe-sftp' REMOTE='/
 ./bin/deploy.sh --check             # contrôle HTTP : /login 200, /share 302 (jamais 500)
 ```
 
+Pour ne pas saisir les identifiants à chaque fois, les copier une fois dans
+`.env.deploy` à la racine (fichier ignoré par git, modèle dans `.env.deploy.example`) :
+
+```bash
+cp .env.deploy.example .env.deploy   # puis renseigner USER et PASS
+./bin/deploy.sh --only index.php
+```
+
 `var/` est exclu : il doit rester intact d'un déploiement à l'autre (comptes,
 collections, données et photos). `config/config.php` est exclu aussi : la
 configuration du serveur (clé API, `auth.password_hash` utilisé seulement par la
