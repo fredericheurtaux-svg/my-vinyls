@@ -125,6 +125,11 @@ fi
 [ -n "${PASS:-}" ] || { echo "PASS manquant (mot de passe SFTP)" >&2; exit 1; }
 
 if ! command -v lftp >/dev/null 2>&1; then
+    for candidate in /opt/homebrew/bin/lftp /usr/local/bin/lftp; do
+        [ -x "$candidate" ] && PATH="${candidate%/*}:$PATH"
+    done
+fi
+if ! command -v lftp >/dev/null 2>&1; then
     echo "lftp introuvable. Installez-le : brew install lftp" >&2
     exit 1
 fi
