@@ -399,6 +399,7 @@ renvoyés par l'API), jamais des montants facturés.
   "artist": "Dominique A",
   "album": "Sur nos forces motrices",
   "year": 2007,
+  "speed": "33T",
   "genres": ["chanson"],
   "styles": ["chanson française"],
   "media": {"original": "x.jpg", "cover": "x.jpg", "thumb": "x.webp"},
@@ -421,6 +422,10 @@ renvoyés par l'API), jamais des montants facturés.
   "analysis": {"provider": "deepseek", "model": "deepseek-flash", "resolution": "p1024"}
 }
 ```
+
+`speed` vaut `33T` par défaut ou `45T` ; il peut être modifié album par album
+ou par lot depuis le menu de sélection. Les albums enregistrés avant l'ajout de
+ce champ restent valides et sont considérés comme des 33T.
 
 `owner` est une simple chaîne libre (≤ 60 caractères) : les albums déjà
 enregistrés restent valides sans migration, et la liste déroulante de l'interface
@@ -524,12 +529,13 @@ Recherche : insensible aux accents et à la casse, sans appel serveur —
 | `POST` | `/api/imports/{id}/close` | termine l'import |
 | `PATCH` | `/api/albums/{id}` | correction / validation / valeurs de marché |
 | `POST` | `/api/albums/owner` | affecte un propriétaire à plusieurs albums |
+| `POST` | `/api/albums/speed` | affecte un type de disque (`33T` ou `45T`) à plusieurs albums |
 | `POST` | `/api/valuation` | valorisation par lots (`ids`, `skip_valued`) ou collection entière (`scope: "collection"`, `offset`, `limit`) |
 | `GET` | `/api/usage` | consommation de la collection par catégorie + total général |
 | `GET` | `/api/artists/search` | recherche d'artiste (`name`) — MusicBrainz, questions d'homonymie |
 | `GET` | `/api/artists/{id}/albums` | discographie d'un artiste (`name` en query, pour le repli) |
 | `DELETE` | `/api/albums/{id}` | suppression (album + fichiers) |
-| `GET` | `/api/export.csv` | inventaire CSV de la collection (BOM, `;`, 17 colonnes) |
+| `GET` | `/api/export.csv` | inventaire CSV de la collection (BOM, `;`, 18 colonnes dont `type`) |
 | `GET` | `/api/export.json` | données de la collection en JSON (sans médias) |
 | `GET` | `/api/backup` | sauvegarde ZIP de la collection (JSON + photos, `?originals=0` pour alléger) |
 | `GET` | `/api/account` | informations, stockage et quotas du compte connecté |

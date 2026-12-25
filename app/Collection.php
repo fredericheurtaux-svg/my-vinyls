@@ -15,6 +15,9 @@ final class Collection
 {
     public const PENDING = 'pending';
     public const VALIDATED = 'validated';
+    public const DEFAULT_SPEED = '33T';
+    /** @var list<string> */
+    public const SPEEDS = ['33T', '45T'];
 
     /** @return array{version: int, updated_at: ?string, albums: list<array<string, mixed>>} */
     public static function read(): array
@@ -208,6 +211,7 @@ final class Collection
             'artist' => $artist,
             'album' => $title,
             'year' => self::cleanYear($input['year'] ?? null),
+            'speed' => self::normalizeSpeed($input['speed'] ?? null) ?? self::DEFAULT_SPEED,
             'genres' => self::cleanList($input['genres'] ?? []),
             'styles' => self::cleanList($input['styles'] ?? []),
             'media' => [
@@ -253,6 +257,11 @@ final class Collection
 
         if (array_key_exists('year', $patch)) {
             $album['year'] = self::cleanYear($patch['year']);
+        }
+        if (array_key_exists('speed', $patch)) {
+            $album['speed'] = self::normalizeSpeed($patch['speed'])
+                ?? self::normalizeSpeed($album['speed'] ?? null)
+                ?? self::DEFAULT_SPEED;
         }
         if (array_key_exists('genres', $patch)) {
             $album['genres'] = self::cleanList($patch['genres']);
@@ -336,6 +345,18 @@ final class Collection
         }
 
         return array_keys($out);
+    }
+
+    public static function normalizeSpeed(mixed $value): ?string
+    {
+        if (!is_string($value) && !is_int($value)) {
+            return null;
+        }
+        if (preg_match('/^\s*(33|45)\s*t?\s*$/i', (string) $value, $match) !== 1) {
+            return null;
+        }
+
+        return $match[1] . 'T';
     }
 
     private static function cleanYear(mixed $value): ?int

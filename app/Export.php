@@ -23,11 +23,11 @@ final class Export
 
     public const MEDIA_KINDS = ['originals', 'covers', 'thumbs'];
 
-    /** Inventaire CSV exploitable dans un tableur. */
-    public static function csv(): never
+    /** Lignes de l'inventaire CSV (en-tête compris). */
+    public static function csvRows(): array
     {
         $rows = [[
-            'artiste', 'album', 'annee', 'genres', 'styles', 'categorie', 'proprietaire',
+            'artiste', 'album', 'annee', 'type', 'genres', 'styles', 'categorie', 'proprietaire',
             'valeur_basse_eur', 'valeur_haute_eur', 'valeur_moyenne_eur', 'valorise_le', 'source_valeur',
             'statut', 'date_ajout', 'commentaire', 'pochette', 'musicbrainz_id',
         ]];
@@ -38,6 +38,7 @@ final class Export
                 (string) ($album['artist'] ?? ''),
                 (string) ($album['album'] ?? ''),
                 $album['year'] === null ? '' : (string) $album['year'],
+                (string) ($album['speed'] ?? Collection::DEFAULT_SPEED),
                 implode(', ', (array) ($album['genres'] ?? [])),
                 implode(', ', (array) ($album['styles'] ?? [])),
                 (string) ($album['category'] ?? ''),
@@ -54,6 +55,14 @@ final class Export
                 (string) ($album['musicbrainz_id'] ?? ''),
             ];
         }
+
+        return $rows;
+    }
+
+    /** Inventaire CSV exploitable dans un tableur. */
+    public static function csv(): never
+    {
+        $rows = self::csvRows();
 
         $handle = fopen('php://temp', 'r+');
         if ($handle === false) {

@@ -153,6 +153,7 @@ if (str_starts_with($path, '/api/')) {
     $router->add('PATCH', '/api/albums/{id}', static fn (array $p): never => Api::patchAlbum((string) $p['id']));
     $router->add('DELETE', '/api/albums/{id}', static fn (array $p): never => Api::deleteAlbum((string) $p['id']));
     $router->add('POST', '/api/albums/owner', static fn (): never => Api::assignOwner());
+    $router->add('POST', '/api/albums/speed', static fn (): never => Api::assignSpeed());
     $router->add('POST', '/api/valuation', static fn (): never => Api::valueAlbums());
     $router->add('GET', '/api/usage', static fn (): never => Api::usage());
 

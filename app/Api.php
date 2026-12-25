@@ -132,6 +132,29 @@ final class Api
         Response::json(['albums' => $updated, 'counters' => self::counters()]);
     }
 
+    /** Affecte un même type (33T ou 45T) à plusieurs albums en une seule écriture. */
+    public static function assignSpeed(): never
+    {
+        $payload = Request::payload();
+        $ids = array_values(array_filter(
+            array_map(static fn ($id): string => (string) $id, (array) ($payload['ids'] ?? [])),
+            static fn (string $id): bool => $id !== '',
+        ));
+
+        if ($ids === []) {
+            Response::error('Aucun vinyle sélectionné.');
+        }
+
+        $speed = Collection::normalizeSpeed($payload['speed'] ?? null);
+        if ($speed === null) {
+            Response::error('Type invalide : choisissez 33T ou 45T.');
+        }
+
+        $updated = Collection::updateMany($ids, ['speed' => $speed]);
+
+        Response::json(['albums' => $updated, 'counters' => self::counters()]);
+    }
+
     /**
      * Valorisation volontaire : bornes basses et hautes seules, la moyenne est
      * calculée côté application.

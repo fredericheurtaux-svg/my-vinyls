@@ -247,6 +247,20 @@ check('propriétaire nettoyé', $owned['owner'], 'Fred');
 check('propriétaire trop long tronqué', mb_strlen(Collection::build(['owner' => str_repeat('a', 90)])['owner']), 60);
 check('propriétaire vide · null', Collection::build(['owner' => '   '])['owner'], null);
 
+section('Collection · type de disque');
+
+check('type absent · 33T par défaut', $built['speed'], '33T');
+check('type 45T conservé', Collection::build(['speed' => '45T'])['speed'], '45T');
+check('type 45t normalisé', Collection::build(['speed' => ' 45t '])['speed'], '45T');
+check('type 33 normalisé', Collection::build(['speed' => '33'])['speed'], '33T');
+check('type entier 45 normalisé', Collection::build(['speed' => 45])['speed'], '45T');
+check('type entier 33 normalisé', Collection::build(['speed' => 33])['speed'], '33T');
+check('type espacé normalisé', Collection::normalizeSpeed(' 33 T '), '33T');
+check('type inconnu ignoré', Collection::normalizeSpeed('78T'), null);
+check('type invalide · 33T par défaut', Collection::build(['speed' => 'abc'])['speed'], '33T');
+check('type nul · 33T par défaut', Collection::build(['speed' => null])['speed'], '33T');
+check('liste des types', Collection::SPEEDS, ['33T', '45T']);
+
 section('Collection::build (valorisation)');
 
 $priced = Collection::build(['artist' => 'Air', 'album' => 'Moon Safari', 'market' => [
@@ -821,6 +835,21 @@ Context::set($collA);
 check('fixture · albums A', count(Collection::albums()), 3);
 check('fixture · album A construit', $albumA1['media']['cover'], 'cover-a.jpg');
 check('fixture · album A sans original', $albumA2['media']['original'], null);
+
+section('Collection · type de disque en stockage');
+
+check('fixture · type par défaut', $albumA3['speed'], '33T');
+$csvRows = Export::csvRows();
+check('csv · colonne type', [$csvRows[0][3], count($csvRows[0])], ['type', 18]);
+check('csv · type par défaut', $csvRows[1][3], '33T');
+$typed = Collection::update('album-a3', ['speed' => '45T']);
+check('type modifié en 45T', $typed['speed'] ?? null, '45T');
+$invalidSpeed = Collection::update('album-a3', ['speed' => 'bogus']);
+check('type invalide conservé', $invalidSpeed['speed'] ?? null, '45T');
+$csvRows = Export::csvRows();
+check('csv · type exporté', $csvRows[3][3], '45T');
+$typedMany = Collection::updateMany(['album-a3'], ['speed' => '33T']);
+check('type réaffecté par lot', [$typedMany[0]['speed'] ?? null, count($typedMany)], ['33T', 1]);
 
 // --- Zip -------------------------------------------------------------------
 

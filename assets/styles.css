@@ -311,6 +311,17 @@ main {
     color: var(--muted);
 }
 
+.album .speed {
+    align-self: flex-start;
+    font-size: .7rem;
+    font-weight: 600;
+    line-height: 1.2;
+    padding: 1px 5px;
+    border-radius: 999px;
+    color: var(--muted);
+    border: 1px solid currentColor;
+}
+
 .album .owner {
     font-size: .75rem;
     color: var(--muted);

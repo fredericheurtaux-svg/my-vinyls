@@ -184,6 +184,7 @@
         const pending = album.status !== 'validated';
         const image = coverUrl(album, 'thumb');
         const year = album.year ? `<span class="year">${esc(album.year)}</span>` : '';
+        const speed = album.speed === '45T' ? '<span class="speed">45T</span>' : '';
         const value = valueOf(album);
         const owner = String(album.owner || '').trim();
         const selected = state.selected.has(album.id);
@@ -198,6 +199,7 @@
                 <span class="artist">${esc(album.artist || 'Artiste inconnu')}</span>
                 <span class="title">${esc(album.album || 'Titre à compléter')}</span>
                 ${state.view === 'list' ? year : ''}
+                ${speed}
                 ${owner ? `<span class="owner">${esc(owner)}</span>` : ''}
                 ${value !== null ? `<span class="value">${esc(euroText(value))}</span>` : ''}
             </span>
@@ -374,7 +376,7 @@
                 ${cover ? `<img class="cover-lg" src="${esc(cover)}" alt="">` : ''}
                 <h3 class="album-title">${esc(album.album || 'Titre à compléter')}</h3>
                 <p class="album-artist">${esc(album.artist || 'Artiste inconnu')}</p>
-                <p class="muted">${[album.year || null, genres || null].filter(Boolean).map(esc).join(' · ') || 'Année et genres inconnus'}</p>
+                <p class="muted">${[album.year || null, album.speed || '33T', genres || null].filter(Boolean).map(esc).join(' · ') || 'Année et genres inconnus'}</p>
                 ${album.owner ? `<p class="muted">${esc(album.owner)}</p>` : ''}
                 ${pending ? '<p class="alert">Résultat à vérifier avant validation.</p>' : ''}
                 <div class="actions">
@@ -400,6 +402,7 @@
                 <details>
                     <summary>Informations</summary>
                     <dl>
+                        <dt>Type</dt><dd>${esc(album.speed || '33T')}</dd>
                         <dt>Propriétaire</dt><dd>${esc(album.owner || '—')}</dd>
                         <dt>Rangement</dt><dd>${esc(album.category || '—')}</dd>
                         <dt>Commentaire</dt><dd>${esc(album.comment || '—')}</dd>
@@ -474,6 +477,10 @@
                         </div>
                     </div>
                     <label>Année<input type="number" name="year" min="1900" max="2100" inputmode="numeric" value="${esc(album.year || '')}"></label>
+                    <label>Type<select name="speed">
+                        <option value="33T"${album.speed === '45T' ? '' : ' selected'}>33T</option>
+                        <option value="45T"${album.speed === '45T' ? ' selected' : ''}>45T</option>
+                    </select></label>
                     <label>Genres et styles<input type="text" name="genres" value="${esc([...(album.genres || []), ...(album.styles || [])].join(', '))}" placeholder="rock, pop, jazz…"></label>
                     <label>Propriétaire<input type="text" name="owner" list="owner-list" value="${esc(album.owner || '')}" placeholder="Facultatif" autocomplete="off"></label>
                     <datalist id="owner-list">${owners().map((name) => `<option value="${esc(name)}"></option>`).join('')}</datalist>
@@ -560,6 +567,7 @@
                 artist: String(data.get('artist') || '').trim(),
                 album: String(data.get('album') || '').trim(),
                 year: year === '' ? null : Number(year),
+                speed: String(data.get('speed') || '33T'),
                 genres,
                 styles,
                 musicbrainz_id: String(data.get('musicbrainz_id') || '').trim(),
@@ -1216,6 +1224,52 @@
         recalcCounters();
     }
 
+    // --- Affectation d'un type de disque ---------------------------------------
+
+    function openSpeedAssign() {
+        const ids = selectedIds();
+        if (ids.length === 0) return;
+
+        openSheet(`
+            <div class="sheet-head">
+                <h2>Type de disque</h2>
+                <button type="button" class="icon" data-close aria-label="Fermer">&times;</button>
+            </div>
+            <div class="sheet-body">
+                <p class="muted">${ids.length === 1 ? '1 vinyle sélectionné' : `${ids.length} vinyles sélectionnés`}</p>
+                <form class="stack" id="speed-form">
+                    <label>Type<select name="speed">
+                        <option value="33T" selected>33T</option>
+                        <option value="45T">45T</option>
+                    </select></label>
+                    <p class="alert" id="speed-error" hidden></p>
+                    <div class="actions">
+                        <button type="submit" class="primary">Appliquer</button>
+                        <button type="button" class="ghost" data-close>Annuler</button>
+                    </div>
+                </form>
+            </div>
+        `);
+
+        sheet.querySelector('[data-close]').addEventListener('click', closeSheet);
+        sheet.querySelector('#speed-form').addEventListener('submit', async (event) => {
+            event.preventDefault();
+            const speed = String(new FormData(event.target).get('speed') || '33T');
+            try {
+                const result = await request('/api/albums/speed', {
+                    method: 'POST', body: { ids, speed },
+                });
+                mergeAlbums(result.albums);
+                render();
+                closeSheet();
+            } catch (error) {
+                const target = sheet.querySelector('#speed-error');
+                target.hidden = false;
+                target.textContent = error.message;
+            }
+        });
+    }
+
     // --- Affectation d'un propriétaire ---------------------------------------
 
     function openOwnerAssign() {
@@ -1481,6 +1535,7 @@
             : (ids.length === 1 ? '1 vinyle' : `${ids.length} vinyles`);
         const aiOff = state.meta && state.meta.available === false;
         const disabled = ids.length === 0 || aiOff ? ' disabled' : '';
+        const empty = ids.length === 0 ? ' disabled' : '';
         const aiHint = aiOff ? 'IA désactivée' : null;
         const name = account.display_name || account.login || '';
         const admin = account.is_admin
@@ -1498,6 +1553,7 @@
                     <li><button type="button" id="menu-select">${state.selecting ? 'Quitter la sélection' : 'Sélectionner des vinyles'}</button></li>
                     <li><button type="button" id="menu-value"${disabled}>Valoriser la sélection<span class="hint">${esc(aiHint || hint)}</span></button></li>
                     <li><button type="button" id="menu-owner"${disabled}>Affecter un propriétaire<span class="hint">${esc(hint)}</span></button></li>
+                    <li><button type="button" id="menu-speed"${empty}>Définir le type (33T / 45T)<span class="hint">${esc(hint)}</span></button></li>
                     <li><button type="button" id="menu-revalue"${aiOff ? ' disabled' : ''}>Revaloriser la collection<span class="hint">${esc(aiHint || (state.albums.length === 1 ? '1 vinyle' : `${number.format(state.albums.length)} vinyles`))}</span></button></li>
                     <li><button type="button" id="menu-diagnostic">Réglages et diagnostic</button></li>
                     <li><button type="button" id="menu-account">Mon compte</button></li>
@@ -1517,6 +1573,7 @@
         });
         sheet.querySelector('#menu-value').addEventListener('click', openValuation);
         sheet.querySelector('#menu-owner').addEventListener('click', openOwnerAssign);
+        sheet.querySelector('#menu-speed').addEventListener('click', openSpeedAssign);
         sheet.querySelector('#menu-revalue').addEventListener('click', openRevaluation);
         sheet.querySelector('#menu-diagnostic').addEventListener('click', openDiagnostic);
         sheet.querySelector('#menu-account').addEventListener('click', openAccount);
