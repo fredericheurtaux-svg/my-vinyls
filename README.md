@@ -324,7 +324,8 @@ renvoyés par l'API), jamais des montants facturés.
 
 - **quotas IA** (`app/Quota.php`) : configurés par l'administrateur pour chaque
   compte — reconnaissances par mois, albums valorisés par mois, budget mensuel
-  estimé en euros, espace de stockage, autorisation d'utiliser la reconnaissance
+  estimé en euros, limite de stockage exprimée en mégaoctets (volume uniquement,
+  sans valorisation monétaire), autorisation d'utiliser la reconnaissance
   et la valorisation, ou absence de limite (`null`). Les compteurs sont dans
   `usage.json` (`months`), donc réinitialisés d'eux-mêmes au premier appel du
   nouveau mois, sans tâche planifiée. Avant chaque appel, `Quota::reserve()`

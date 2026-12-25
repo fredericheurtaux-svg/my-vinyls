@@ -1115,7 +1115,7 @@ check('quota · statut sans limite', [$statusC['dimensions']['recognition']['lim
 check('quota · dimension reconnaissance', [$statusC['dimensions']['recognition']['key'], $statusC['dimensions']['recognition']['label'], $statusC['dimensions']['recognition']['unit']], ['recognitions', 'Reconnaissances', 'reconnaissances']);
 check('quota · remise à zéro de la dimension', $statusC['dimensions']['recognition']['resets_at'], '2027-01-01T00:00:00+00:00');
 check('quota · stockage sans remise à zéro', $statusC['dimensions']['storage']['resets_at'], null);
-check('quota · stockage en devise', [$statusC['dimensions']['storage']['currency'], $statusC['dimensions']['storage']['unit']], [true, 'stockage']);
+check('quota · stockage en mégaoctets', [$statusC['dimensions']['storage']['currency'], $statusC['dimensions']['storage']['unit']], [false, 'Mo']);
 check('quota · budget en devise', $statusC['dimensions']['budget']['currency'], true);
 check('quota · note d\'estimation du budget', $statusC['estimate_note'], "Le budget comparé est une estimation calculée d'après les tarifs configurés et les tokens renvoyés par l'API.");
 check('quota · IA du statut', $statusC['ai'], ['recognition' => true, 'valuation' => true]);

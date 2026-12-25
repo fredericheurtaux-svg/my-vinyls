@@ -111,7 +111,9 @@
     function quotaValue(dim, value) {
         if (value === null || value === undefined) return '—';
         if (dim.currency) return fmtEuro(value);
-        return fmtNumber(value, Number.isInteger(Number(value)) ? 0 : 1);
+        const amount = Number(value) || 0;
+        const text = Number.isInteger(amount) ? fmtNumber(amount, 0) : fmtNumber(amount, amount < 1 ? 2 : 1);
+        return dim.unit === 'Mo' ? text + ' Mo' : text;
     }
 
     function meter(dim) {
@@ -120,7 +122,7 @@
         const box = el('div', className);
         const head = el('div', 'meter-head');
         head.appendChild(el('span', 'meter-label', dim.label));
-        const both = quotaValue(dim, dim.used) + ' / ' + (unlimited ? 'illimité' : quotaValue(dim, dim.limit) + (dim.currency ? '' : ' ' + dim.unit));
+        const both = quotaValue(dim, dim.used) + ' / ' + (unlimited ? 'illimité' : quotaValue(dim, dim.limit));
         head.appendChild(el('span', 'meter-value', both));
         box.appendChild(head);
         if (!unlimited) {

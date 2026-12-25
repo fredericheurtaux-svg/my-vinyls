@@ -215,11 +215,10 @@ final class Quota
             'storage' => self::dimension(
                 'storage',
                 'Stockage',
-                'stockage',
+                'Mo',
                 $quotas['storage_mb'],
                 round($storageUsed, 3),
                 null,
-                true,
             ),
         ];
 

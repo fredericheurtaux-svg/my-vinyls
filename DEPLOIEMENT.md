@@ -491,8 +491,8 @@ pour un compte depuis `/admin` (les appels sont alors refusés pour ce compte).
 
 La V2 individualise en plus des **quotas** par compte (`var/users.json`) :
 reconnaissances par mois, albums valorisés par mois, budget mensuel estimé en
-euros, espace de stockage, autorisation par fonctionnalité et option « sans
-limite ». Ils sont vérifiés côté serveur avant chaque appel et réservés de façon
+euros, limite de stockage en mégaoctets (volume seul, sans valorisation en
+devise), autorisation par fonctionnalité et option « sans limite ». Ils sont vérifiés côté serveur avant chaque appel et réservés de façon
 atomique sous verrou pour couvrir les requêtes simultanées ; un dépassement
 renvoie un message explicite sans bloquer l'ajout manuel ni la consultation. Les
 compteurs mensuels repartent seuls au changement de mois, sans tâche planifiée.
