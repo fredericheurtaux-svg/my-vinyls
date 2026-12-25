@@ -60,6 +60,11 @@ $check(PHP_VERSION_ID >= 80100, 'Version PHP', PHP_VERSION . ' (8.1 minimum requ
 foreach (['pdo', 'json', 'mbstring', 'gd'] as $extension) {
     $check(extension_loaded($extension), 'Extension ' . $extension, extension_loaded($extension) ? '' : 'absente');
 }
+$report(
+    'INFO',
+    'Extension zip',
+    class_exists('ZipArchive') ? 'ZipArchive disponible' : 'absente (repli PHP interne, archives plus lentes)'
+);
 
 // 2. Configuration.
 $report('INFO', 'Débogage', Config::get('app.debug', false) ? 'activé' : 'désactivé');
@@ -77,6 +82,12 @@ $paths = [
 foreach ($paths as $key => $path) {
     $check(is_dir($path) && is_writable($path), 'Dossier ' . $key, $path . (is_writable($path) ? '' : ' (non inscriptible)'));
 }
+$mediaBackups = $paths['var'] . '/backups/media';
+$report(
+    'INFO',
+    'Sauvegardes médias',
+    is_dir($mediaBackups) ? $mediaBackups : 'aucune archive (php bin/backup-media.php)'
+);
 
 // 4. Journalisation effective.
 $logFile = $paths['logs'] . '/app.log';

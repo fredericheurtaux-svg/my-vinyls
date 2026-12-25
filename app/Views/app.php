@@ -7,6 +7,7 @@ declare(strict_types=1);
 /** @var string $appName */
 /** @var array{login:string,display_name:string,role:string,is_admin:bool,ai_enabled:bool} $user */
 /** @var string $collectionName */
+/** @var array{version:int,owners:list<string>,categories:list<string>,styles:list<string>,display:array{cover_size:int,view:string,sort:string,value_dir:string,resolution:?string}} $settings */
 
 use Vinyle\View;
 ?>
@@ -27,6 +28,7 @@ use Vinyle\View;
             'total' => $counters['total'],
             'user' => $user,
             'collection' => $collectionName,
+            'settings' => $settings,
         ], JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE) ?>;
     </script>
     <script src="<?= View::escape(View::asset('assets/crop.js')) ?>" defer></script>
@@ -69,7 +71,7 @@ use Vinyle\View;
             <select id="filter-owner" aria-label="Filtrer par propriétaire" hidden></select>
             <label class="size">
                 <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4z"/></svg>
-                <input type="range" id="cover-size" min="80" max="300" step="10" value="150" aria-label="Taille des pochettes">
+                <input type="range" id="cover-size" min="80" max="400" step="10" value="150" aria-label="Taille des pochettes">
             </label>
             <button type="button" class="chip" id="toggle-select" aria-pressed="false">Sélectionner</button>
         </div>

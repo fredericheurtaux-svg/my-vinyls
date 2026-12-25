@@ -1192,3 +1192,254 @@ label.check input {
 .admin-links {
     font-size: .9rem;
 }
+
+/* --- Administration V2 : tableau de bord, quotas ------------------------- */
+
+.stats-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+    gap: 10px;
+}
+
+.stat-card {
+    display: grid;
+    gap: 2px;
+    padding: 10px 12px;
+    background: var(--bg);
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+}
+
+.stat-label {
+    font-size: .78rem;
+    color: var(--muted);
+}
+
+.stat-value {
+    font-size: 1.15rem;
+    font-weight: 600;
+}
+
+.stat-hint {
+    font-size: .75rem;
+}
+
+.alerts-list {
+    list-style: none;
+    margin: 8px 0 0;
+    padding: 0;
+    display: grid;
+    gap: 10px;
+}
+
+.alert-item {
+    display: grid;
+    gap: 6px;
+    padding: 10px 12px;
+    background: var(--bg);
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+}
+
+.alert-who {
+    font-size: .88rem;
+    font-weight: 600;
+}
+
+.meters {
+    display: grid;
+    gap: 8px;
+    margin: 6px 0;
+}
+
+.meter {
+    display: grid;
+    gap: 4px;
+}
+
+.meter-head {
+    display: flex;
+    justify-content: space-between;
+    gap: 10px;
+    font-size: .8rem;
+}
+
+.meter-label {
+    color: var(--muted);
+}
+
+.meter-value {
+    text-align: right;
+    font-variant-numeric: tabular-nums;
+}
+
+.meter-bar {
+    height: 6px;
+    background: var(--line);
+    border-radius: 3px;
+    overflow: hidden;
+}
+
+.meter-bar span {
+    display: block;
+    height: 100%;
+    width: 0;
+    background: var(--accent);
+    border-radius: 3px;
+}
+
+.meter.is-near .meter-bar span {
+    background: #c98a00;
+}
+
+.meter.is-reached .meter-bar span {
+    background: #c0392b;
+}
+
+.meter.is-reached .meter-value {
+    color: #c0392b;
+    font-weight: 600;
+}
+
+.account-line {
+    font-size: .82rem;
+}
+
+.account-details {
+    margin-top: 6px;
+    border-top: 1px solid var(--line);
+    padding-top: 8px;
+}
+
+.account-details summary {
+    cursor: pointer;
+    font-size: .85rem;
+    color: var(--accent);
+    min-height: 36px;
+    display: flex;
+    align-items: center;
+}
+
+.account-details h3 {
+    margin: 14px 0 8px;
+    font-size: .9rem;
+}
+
+.admin-form {
+    display: grid;
+    gap: 10px;
+}
+
+.field-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+    gap: 10px;
+}
+
+.field-hint {
+    margin: 0;
+    font-size: .78rem;
+}
+
+.field-label {
+    font-size: .8rem;
+}
+
+.checks {
+    display: grid;
+    gap: 8px;
+}
+
+/* --- Panneaux V2 de l'application --------------------------------------- */
+
+.link-button {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-height: var(--tap);
+    padding: 0 14px;
+    border-radius: var(--radius);
+    text-decoration: none;
+    font-size: .9rem;
+}
+
+.account-info {
+    margin-bottom: 4px;
+}
+
+.settings-block + .settings-block {
+    margin-top: 8px;
+}
+
+.settings-list {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: grid;
+    gap: 2px;
+}
+
+.settings-item {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 6px 0;
+    border-bottom: 1px solid var(--line);
+    font-size: .9rem;
+}
+
+.settings-item span {
+    min-width: 0;
+    word-break: break-word;
+}
+
+.settings-item button {
+    flex: none;
+    min-height: 36px;
+    padding: 0 12px;
+    font-size: .8rem;
+}
+
+.settings-add {
+    margin-top: 8px;
+}
+
+.settings-add .field-row button {
+    flex: none;
+    padding: 0 14px;
+}
+
+.settings-reassign {
+    margin-top: 10px;
+    padding: 10px;
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    background: var(--bg);
+}
+
+.settings-reassign .field-row {
+    margin-top: 8px;
+    flex-wrap: wrap;
+}
+
+.settings-reassign select {
+    flex: 1;
+    min-width: 140px;
+}
+
+.settings-reassign button {
+    flex: none;
+    padding: 0 12px;
+    font-size: .82rem;
+}
+
+.restore-consequences {
+    list-style: disc;
+    margin: 12px 0 0;
+    padding-left: 18px;
+    display: grid;
+    gap: 4px;
+    font-size: .85rem;
+    color: var(--muted);
+}

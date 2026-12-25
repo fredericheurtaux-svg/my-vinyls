@@ -90,6 +90,18 @@ final class Store
         return new self($dir . '/' . $safe . '.json', Context::path('backups'), self::keep());
     }
 
+    /**
+     * Fichier JSON d'une collection identifiée (administration, tests),
+     * sans dépendre de la session. L'identifiant doit être un UUID valide.
+     */
+    public static function inCollection(string $collectionId, string $name): self
+    {
+        $dir = Context::dir($collectionId);
+        $safe = preg_replace('/[^a-z0-9-]/i', '', $name);
+
+        return new self($dir . '/' . $safe . '.json', $dir . '/backups', self::keep());
+    }
+
     /** État d'un import de la collection courante. */
     public static function import(string $importId): self
     {

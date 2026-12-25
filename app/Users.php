@@ -102,6 +102,8 @@ final class Users
             'must_change_password' => true,
             'active' => true,
             'ai_enabled' => true,
+            'quotas' => Quota::defaults(),
+            'preferences' => self::cleanPreferences([]),
             'collection_id' => $collectionId,
             'session_epoch' => 1,
             'created_at' => $now,
@@ -149,6 +151,58 @@ final class Users
 
             return $user;
         });
+    }
+
+    /**
+     * Remplace les quotas d'un compte (valeurs absentes conservées).
+     *
+     * @param array<string, mixed> $quotas
+     * @return array<string, mixed>|null
+     */
+    public static function setQuotas(string $id, array $quotas): ?array
+    {
+        return self::update($id, static function (array $user) use ($quotas): array {
+            $user['quotas'] = Quota::clean($quotas, is_array($user['quotas'] ?? null) ? $user['quotas'] : []);
+
+            return $user;
+        });
+    }
+
+    /**
+     * Modifie le nom affiché et les préférences personnelles.
+     *
+     * @param array<string, mixed> $patch
+     * @return array<string, mixed>|null
+     */
+    public static function setProfile(string $id, array $patch): ?array
+    {
+        return self::update($id, static function (array $user) use ($patch): array {
+            if (array_key_exists('display_name', $patch)) {
+                $name = Text::clean($patch['display_name'], 80);
+                if ($name === null) {
+                    throw new RuntimeException('Le nom affiché est obligatoire.');
+                }
+                $user['display_name'] = $name;
+            }
+            if (array_key_exists('preferences', $patch) && is_array($patch['preferences'])) {
+                $user['preferences'] = self::cleanPreferences(
+                    array_merge(is_array($user['preferences'] ?? null) ? $user['preferences'] : [], $patch['preferences']),
+                );
+            }
+
+            return $user;
+        });
+    }
+
+    /**
+     * Préférences personnelles (indépendantes de la collection).
+     *
+     * @param array<string, mixed> $value
+     * @return array{resolution: string}
+     */
+    private static function cleanPreferences(array $value): array
+    {
+        return ['resolution' => Presets::resolve(is_string($value['resolution'] ?? null) ? $value['resolution'] : null)];
     }
 
     /** @return array<string, mixed>|null */
@@ -217,6 +271,8 @@ final class Users
             'role' => $user['role'] ?? null,
             'active' => (bool) ($user['active'] ?? false),
             'ai_enabled' => (bool) ($user['ai_enabled'] ?? true),
+            'quotas' => Quota::forUser($user),
+            'preferences' => self::cleanPreferences(is_array($user['preferences'] ?? null) ? $user['preferences'] : []),
             'must_change_password' => (bool) ($user['must_change_password'] ?? false),
             'collection_id' => $user['collection_id'] ?? null,
             'created_at' => $user['created_at'] ?? null,

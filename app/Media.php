@@ -78,12 +78,20 @@ final class Media
         }
     }
 
+    /** Nom de fichier média sûr (jamais un chemin, jamais caché). */
+    public static function validName(string $name): bool
+    {
+        return preg_match('/^[A-Za-z0-9][A-Za-z0-9._-]*$/', $name) === 1
+            && !str_contains($name, '..')
+            && strlen($name) <= 120;
+    }
+
     public static function path(string $kind, string $name): ?string
     {
         if (!in_array($kind, ['originals', 'covers', 'thumbs'], true)) {
             return null;
         }
-        if (!preg_match('/^[A-Za-z0-9._-]+$/', $name)) {
+        if (!self::validName($name)) {
             return null;
         }
         $path = Context::path('media', $kind) . '/' . $name;

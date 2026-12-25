@@ -46,6 +46,13 @@ use Vinyle\View;
         <p id="admin-error" class="alert" role="alert" hidden></p>
         <div id="secret" class="alert admin-secret" role="status" hidden></div>
 
+        <section id="overview" class="admin-box">
+            <h2>Tableau de bord</h2>
+            <div id="overview-totals" class="stats-grid" aria-live="polite"></div>
+            <h3>Quotas proches de la limite</h3>
+            <ul id="overview-alerts" class="alerts-list"></ul>
+        </section>
+
         <section>
             <h2>Comptes</h2>
             <ul id="accounts" class="accounts"></ul>

@@ -65,7 +65,7 @@ php -l app/Api.php               # lint d'un fichier
 | `json`, `mbstring`, `fileinfo` | stockage, accents, contrôle des formats réels | oui |
 | `exif` | rotation des photos prises au téléphone | recommandé |
 | `intl` | suppression des accents (repli `iconv` sinon) | recommandé |
-| `zip` | sauvegarde complète en un fichier | recommandé |
+| `zip` | exports ZIP, sauvegardes, restauration (repli `app/Zip.php` et `app/Unzip.php` sinon, plus lent et sans ZIP64) | recommandé |
 | `session` | authentification | oui |
 
 `imagick` n'est pas utilisé : GD suffit et est présent partout. Le code choisit
@@ -140,9 +140,15 @@ Règles tenues :
 | `app/{Auth,Csrf,Request,Response,Router,Media,View}.php` | infrastructure HTTP |
 | `app/Views/*.php` | gabarits (coquille SPA, connexion, mot de passe, administration, 404) |
 | `config/config.php` | configuration réelle (hors versionnement) |
+| `app/{Quota,QuotaExceeded,Pricing}.php` | quotas par compte, réservation atomique, estimations de coûts |
+| `app/{Export,Restore}.php` | exports CSV/JSON/ZIP, analyse et restauration d'une sauvegarde |
+| `app/{Account,Settings}.php` | espace « Mon compte », personnalisation de la collection |
+| `app/{Zip,Unzip}.php` | lecture et écriture ZIP pures PHP quand `ZipArchive` manque |
 | `bin/{serve.sh,verify.php,test.php,password.php}` | outils de développement |
-| `bin/doctor.php` | diagnostic de l'installation : PHP, extensions, dossiers, comptes, sessions, HTTPS, clé API |
+| `bin/doctor.php` | diagnostic de l'installation : PHP, extensions, dossiers, comptes, sessions, HTTPS, clé API, sauvegardes |
 | `bin/migrate-v1.php` | migration vers le stockage multi-collections (`--apply`, `--rollback=<id>`) |
+| `bin/migrate-v2.php` | complète les fichiers V1 (`users.json`, `settings.json`, `usage.json`) (`--apply`, `--rollback=<id>`) |
+| `bin/backup-media.php` | archive périodique des médias par collection (`--dry-run`, `--no-originals`, `--collection=<uuid>`, `--keep=<n>`) |
 | `.htaccess` | routage Apache, refus des dossiers privés, en-têtes, cache des assets |
 | `deploy/` | modèle `.user.ini` pour Infomaniak |
 | `DEPLOIEMENT.md` | procédure Infomaniak par SFTP |
@@ -307,9 +313,80 @@ appel, coût cumulé et date. Le diagnostic affiche les deux catégories plus un
 total général. Chaque collection possède donc ses propres statistiques, isolées
 des autres comptes.
 
-Le journal est plafonné à 500 entrées (les plus anciennes sont écartées) : les
-cumuls restent exacts tant que la limite n'est pas atteinte. Vider le fichier
-remet les compteurs à zéro.
+Trois niveaux sont conservés : les 100 derniers appels détaillés (`entries`,
+pour le diagnostic), les agrégats mensuels par catégorie (`months`, 36 mois
+glissants) et le cumul depuis la création de la collection (`totals`). Les
+cumuls restent donc exacts même après l'éviction des vieilles entrées. Les
+coûts sont des **estimations** (tarifs de `ai.pricing` × tokens réellement
+renvoyés par l'API), jamais des montants facturés.
+
+## Multi-utilisateur (V2)
+
+- **quotas IA** (`app/Quota.php`) : configurés par l'administrateur pour chaque
+  compte — reconnaissances par mois, albums valorisés par mois, budget mensuel
+  estimé en euros, espace de stockage, autorisation d'utiliser la reconnaissance
+  et la valorisation, ou absence de limite (`null`). Les compteurs sont dans
+  `usage.json` (`months`), donc réinitialisés d'eux-mêmes au premier appel du
+  nouveau mois, sans tâche planifiée. Avant chaque appel, `Quota::reserve()`
+  vérifie la limite **sous le verrou** de la collection et inscrit une
+  réservation : deux requêtes simultanées ne peuvent pas dépasser le quota, et
+  une réservation non consommée expire. Pour une valorisation par lot, le nombre
+  d'albums à traiter est contrôlé avant le lancement. Le plafond en euros est
+  réservé au forfait (`quotas.recognition_eur`, `quotas.valuation_album_eur`)
+  puis ajusté avec le coût réel. Quota atteint : message explicite, l'ajout
+  manuel et la consultation des albums restent disponibles. La bascule IA par
+  compte (`ai_enabled`) est conservée et se cumule avec les quotas.
+- **coûts** (`app/Pricing.php`) : table tarifaire par modèle (`ai.pricing.models`)
+  avec paliers heures pleines / heures creuses et taux `usd_to_eur`. Toute
+  évolution de tarif se fait dans `config/config.php`, sans toucher au code.
+- **tableau de bord administrateur** (`/admin`) : comptes actifs, total de
+  vinyles, espace de stockage global, coût IA du mois et cumulé, consommation par
+  compte, alertes sur les quotas atteints ou proches de la limite. Tableaux et
+  barres de progression en HTML/CSS, sans bibliothèque graphique ; les données
+  ne sont chargées qu'à l'ouverture de la page (`/api/admin/overview`).
+- **Mon compte** (menu burger) : nom, identifiant, dates de création et de
+  dernière connexion, nombre de vinyles, espace de stockage, consommation du mois
+  et depuis la création, quotas et limites disponibles. Permet de modifier son
+  nom affiché et son mot de passe. L'administrateur peut en plus changer le
+  profil, réinitialiser le mot de passe, activer/désactiver un compte et régler
+  ses quotas, sans accéder au contenu de sa collection.
+- **exports** (`app/Export.php`) : CSV (inventaire pour tableur), JSON
+  (`/api/export.json`, données de la collection sans médias), ZIP
+  (`/api/backup`, JSON + paramètres + médias, `?originals=0` pour exclure les
+  photographies originales et alléger l'archive). Le ZIP ne contient aucun
+  secret (ni clé API, ni mot de passe, ni jeton), ni données d'un autre compte ;
+  l'archive est produite en mémoire ou dans `var/tmp/` et supprimée aussitôt.
+  Le format porte une signature et une version (`vinyle-backup`, version 2).
+- **restauration** (`app/Restore.php`) : deux temps — `/api/restore/check`
+  analyse l'archive sans rien modifier (format, version, structure des JSON,
+  chemins, tailles, nombre d'albums) et renvoie un rapport avec un jeton
+  temporaire de 30 minutes ; `/api/restore/apply` exige le jeton et la saisie
+  exacte de `RESTAURER`, crée auparavant une sauvegarde de sécurité dans
+  `var/collections/<uuid>/backups/`, puis remplace la collection. L'extraction
+  refuse les chemins absolus et `..`, les entrées excessives (8000), les archives
+  ou fichiers démesurés et les fichiers exécutables. En cas d'erreur, la
+  collection précédente est conservée intacte. La restauration ne touche jamais
+  aux comptes, rôles, quotas ni autorisations.
+- **sauvegardes** : chaque écriture JSON garde les `storage.keep_backups`
+  (30) dernières versions dans `var/collections/<uuid>/backups/` — aucun média
+  n'y est dupliqué. `bin/backup-media.php` archive périodiquement les médias par
+  collection dans `var/backups/media/<uuid>/` (rotation
+  `storage.keep_media_backups`, verrou `flock`, écriture atomique, `--dry-run`,
+  `--no-originals`, `--keep=<n>`). Aucun processus permanent n'est lancé : une
+  tâche planifiée Infomaniak peut appeler ce script (exemple dans
+  `DEPLOIEMENT.md`), et les sauvegardes externes restent possibles par SFTP ou
+  par l'export ZIP.
+- **personnalisation** (`app/Settings.php`, `settings.json`) : propriétaires,
+  catégories d'intercalaires, styles musicaux, préférences d'affichage (taille
+  des pochettes, vue, tri). Les nouvelles collections reçoivent des valeurs par
+  défaut neutres (`Moi`, catégories génériques), pas celles de ma collection.
+  Supprimer un propriétaire ou une catégorie utilisé permet de réaffecter les
+  albums concernés.
+- **migration** (`bin/migrate-v2.php`) : simulation par défaut ; `--apply`
+  sauvegarde les fichiers dans `var/backups/migration-v2-<id>/`, complète
+  `users.json`, crée `settings.json` et restructure `usage.json` sans perdre les
+  cumuls ; `--rollback=<id>` restaure l'état antérieur. Relancer `--apply` ne
+  modifie rien de plus.
 
 ## Données
 
@@ -452,12 +529,24 @@ Recherche : insensible aux accents et à la casse, sans appel serveur —
 | `GET` | `/api/artists/{id}/albums` | discographie d'un artiste (`name` en query, pour le repli) |
 | `DELETE` | `/api/albums/{id}` | suppression (album + fichiers) |
 | `GET` | `/api/export.csv` | inventaire CSV de la collection (BOM, `;`, 17 colonnes) |
-| `GET` | `/api/backup` | sauvegarde ZIP de la collection (JSON + photos) |
-| `GET` | `/api/admin/users` | liste des comptes (rôle `admin`) |
+| `GET` | `/api/export.json` | données de la collection en JSON (sans médias) |
+| `GET` | `/api/backup` | sauvegarde ZIP de la collection (JSON + photos, `?originals=0` pour alléger) |
+| `GET` | `/api/account` | informations, stockage et quotas du compte connecté |
+| `GET` | `/api/account/usage` | consommation mensuelle et depuis la création (`month=AAAA-MM` facultatif) |
+| `PATCH` | `/api/account` | modifie le profil (nom affiché) |
+| `GET` | `/api/settings` | propriétaires, catégories, styles et préférences d'affichage |
+| `PATCH` | `/api/settings` | modifie ces listes et préférences |
+| `POST` | `/api/settings/{owner\|category}/remove` | supprime avec réaffectation facultative des albums |
+| `POST` | `/api/restore/check` | analyse une archive (`archive`) et renvoie un rapport + jeton |
+| `POST` | `/api/restore/apply` | remplace la collection (`token`, `confirm: "RESTAURER"`) |
+| `GET` | `/api/admin/users` | liste des comptes avec profil, stockage, consommation et quotas (rôle `admin`) |
 | `POST` | `/api/admin/users` | crée un compte et sa collection (mot de passe temporaire renvoyé) |
+| `PATCH` | `/api/admin/users/{id}` | modifie le profil d'un compte |
 | `POST` | `/api/admin/users/{id}/active` | active ou désactive un compte |
 | `POST` | `/api/admin/users/{id}/password` | génère un nouveau mot de passe temporaire |
 | `POST` | `/api/admin/users/{id}/ai` | active ou désactive l'IA pour ce compte |
+| `POST` | `/api/admin/users/{id}/quotas` | règle les quotas IA et de stockage du compte |
+| `GET` | `/api/admin/overview` | tableau de bord administrateur (totaux, alertes de quotas) |
 | `GET` | `/media/{originals\|covers\|thumbs}/{nom}` | images de la collection de la session, servies par PHP |
 
 Toutes les routes `/api/*` et `/media/*` exigent une session valide ; une
@@ -484,6 +573,15 @@ ignorés : la collection est toujours celle du compte connecté.
 - écritures JSON verrouillées (`flock`), JSON revalidé et remplacement atomique,
   sauvegardes par collection ;
 - clés API hors d'atteinte du navigateur et jamais renvoyées au client ;
+- quotas IA contrôlés côté serveur avant chaque appel, avec réservation
+  atomique sous verrou ; aucune valeur de quota ni de consommation n'est reçue
+  du navigateur ;
+- exports et sauvegardes limités à la collection de la session, sans secret ni
+  donnée d'un autre compte ; archives de restauration analysées dans `var/tmp/`
+  et supprimées après usage (jeton expirant, confirmation `RESTAURER`,
+  sauvegarde de sécurité préalable) ;
+- extraction ZIP filtrée : entrées plafonnées, refus des chemins absolus, des
+  `..`, des fichiers exécutables et des tailles anormales ;
 - validation des fichiers envoyés : type réel (`finfo`), dimensions
   (`getimagesize`), taille et nombre de pixels, noms générés côté serveur ;
 - `.htaccess` racine : `Options -Indexes`, refus des fichiers cachés et des
@@ -504,10 +602,18 @@ ignorés : la collection est toujours celle du compte connecté.
 - la discographie dépend de MusicBrainz : pas de genres pour certains artistes,
   pochettes souvent absentes, réponses parfois partielles (503) — sans impact
   sur la saisie manuelle, qui reste toujours possible.
-- V1 multi-collections : pas d'inscription publique, pas de collection partagée
-  entre plusieurs comptes, pas d'invitation par e-mail, pas de quotas avancés
-  (seule une bascule IA par compte est proposée) ; une seule collection par
-  compte ; la clé API reste commune et côté serveur ;
+- multi-utilisateur (V2) : pas d'inscription publique, pas de connexion Google,
+  pas de collection partagée entre plusieurs comptes, pas d'invitation par
+  e-mail, pas de paiement des consommations IA ; une seule collection par
+  compte ; la clé API reste commune et côté serveur. Les coûts affichés sont
+  des **estimations** calculées à partir des tarifs configurés et des tokens
+  retournés par l'API, pas des montants réellement facturés ;
+- les sauvegardes médias (`bin/backup-media.php`) et les sauvegardes JSON par
+  écriture ne remplacent pas une sauvegarde externe : elles reposent sur le
+  même disque mutualisé et restent à compléter par une copie hors site ;
+- l'extraction ZIP de repli (`app/Unzip.php`, utilisée lorsque l'extension PHP
+  `zip` est absente) ne gère pas les archives ZIP64 (> 4 Go) ni les archives
+  chiffrées ;
 - la valorisation ne s'appuie que sur l'artiste, le titre et l'année : le
   pressage et l'état du disque ne sont pas connus, la fourchette reste
   indicative et ne distingue pas les éditions rares ;

@@ -12,8 +12,10 @@ Dans le manager Infomaniak → *Hébergement* → *Site* → *PHP* :
 - **version PHP 8.2 ou plus récente** ;
 - extensions actives (panneau *Extensions*) : `gd`, `curl`, `json`, `mbstring`,
   `fileinfo`, `session`, `exif`, `intl`, `zip` ;
-- `zip` et `intl` sont facultatifs mais recommandés (sauvegarde en un fichier,
-  accents).
+- `zip` et `intl` sont facultatifs mais recommandés (exports et sauvegardes ZIP,
+  accents). En l'absence de `ZipArchive`, l'export et la restauration utilisent
+  un lecteur/écrivain ZIP PHP interne (`app/Zip.php`, `app/Unzip.php`), plus
+  lent et limité aux archives de moins de 4 Go.
 
 `imagick` n'est pas nécessaire. Si `gd` manquait, l'application refuserait les
 images avec un message explicite plutôt que d'échouer silencieusement.
@@ -364,6 +366,65 @@ supprime `var/users.json`/`var/collections.json`. Il est refusé dès qu'une aut
 collection a été créée (pour ne pas détruire de données). Remettre ensuite les
 fichiers PHP de la version précédente.
 
+### Évolution V2 — quotas, statistiques, exports, restauration
+
+Fichiers nouveaux : `app/{Account,Export,Quota,QuotaExceeded,Restore,Settings,Zip,Unzip}.php`,
+`bin/{migrate-v2.php,backup-media.php}`. Fichiers modifiés : `index.php`,
+`app/{Admin,Api,Collections,Context,Import,Media,Pricing,Recognition,Store,Usage,Users,Valuation}.php`,
+`app/Views/{admin,app}.php`, `assets/{admin.js,app.js,styles.css}`, `bin/{doctor.php,test.php}`,
+`config/config.example.php`. Aucune dépendance nouvelle : les archives ZIP
+utilisent `ZipArchive` si l'extension `zip` est active, sinon les classes
+internes `Zip`/`Unzip` (stockage ou Deflate via `zlib`).
+
+**Configuration** : ajouter à `config/config.php` les blocs présents dans
+`config/config.example.php` — `auth.min_password_length`, `ai.pricing`
+(`usd_to_eur` + `models` pour le calcul des coûts), `quotas` (`defaults`,
+`recognition_eur`, `valuation_album_eur`) et `storage.keep_media_backups`. Les
+blocs absents ne bloquent pas : `Pricing` et `Quota` retombent sur leurs
+valeurs par défaut internes, mais les tarifs doivent être mis à jour à la main
+si DeepSeek change sa grille.
+
+**Migration des données V1 → V2** (idempotente, sans écraser l'existant) :
+
+```bash
+php bin/doctor.php                     # vérifier extensions et dossiers
+php bin/migrate-v2.php                 # simulation, aucune écriture
+php bin/migrate-v2.php --apply         # applique, après sauvegarde préalable
+php bin/migrate-v2.php --rollback=<id> # restaure la sauvegarde <id>
+```
+
+Elle complète `var/users.json` (quotas par défaut, préférences de résolution),
+chaque `settings.json` (propriétaires, catégories, styles, affichage) et chaque
+`usage.json` (statistiques mensuelles et cumulées, reconnaissance et
+valorisation séparées). Les albums, médias, comptes et mots de passe ne sont
+jamais touchés. La sauvegarde préalable est écrite sous
+`var/backups/migration-v2-<horodatage>/` avec un manifeste. La migration
+s'annule d'elle-même si une vérification échoue.
+
+**Sauvegarde périodique des médias** (facultative, sans processus permanent).
+Compatible avec le planificateur Infomaniak (cron) ou une tâche locale si le
+site est synchronisé :
+
+```bash
+php bin/backup-media.php --dry-run                # liste ce qui serait archivé
+php bin/backup-media.php                          # archive chaque collection modifiée
+php bin/backup-media.php --no-originals           # sans les originaux (plus léger)
+```
+
+Les archives sont écrites sous `var/backups/media/<uuid>/`, la rotation
+conservant `storage.keep_media_backups` archives (2 par défaut, `--keep=<n>`
+pour ponctuer). Un verrou `flock` empêche deux exécutions simultanées. Exemple
+de ligne crontab Infomaniak (tous les dimanches à 3 h) :
+
+```cron
+0 3 * * 0 cd /home/<compte>/sites/<site> && php bin/backup-media.php >> var/logs/backup-media.log 2>&1
+```
+
+**Dossiers à prévoir** : `var/backups/` (migration V1/V2, archives médias) et
+`var/tmp/` (exports et restauration en transit, vidés après usage) doivent être
+inscriptibles ; `bin/doctor.php` les contrôle et vérifie aussi la présence de
+l'extension `zip`.
+
 ## 10. Sauvegarde et restauration
 
 - depuis l'interface, bouton *Sauvegarde* : archive ZIP des données et des
@@ -379,6 +440,27 @@ fichiers PHP de la version précédente.
 - restauration : remettre `albums.json`, `usage.json`, `settings.json` dans
   `var/collections/<uuid>/` et `media/` dans `var/collections/<uuid>/media/`,
   ou utiliser la sauvegarde ZIP. Aucun schéma à migrer.
+
+Depuis la V2, chaque utilisateur peut en outre, depuis « Mon compte » :
+
+- **exporter** sa collection à la demande en CSV (inventaire), JSON (données
+  brutes) ou ZIP (JSON + réglages + médias, originaux facultatifs). Le ZIP ne
+  contient aucune clé API, aucun mot de passe ni donnée d'un autre compte ; les
+  fichiers temporaires de `var/tmp/` sont supprimés après envoi ;
+- **restaurer** une sauvegarde ZIP compatible : format et version vérifiés,
+  structure JSON contrôlée, chemins des entrées filtrés (pas de `../`, pas de
+  fichiers exécutables, tailles plafonnées), nombre d'albums annoncé, saisie
+  de `RESTAURER` pour confirmer. Une sauvegarde de sécurité de la collection
+  courante est écrite dans `var/collections/<uuid>/backups/` avant
+  remplacement ; en cas d'échec, la collection précédente reste intacte. La
+  restauration ne touche jamais aux comptes, rôles, quotas ni autorisations.
+
+Les sauvegardes JSON automatiques (les `storage.keep_backups` dernières
+versions de chaque fichier) restent locales à chaque collection ; les archives
+médias sont produites par `bin/backup-media.php` (voir §9). Pour une sauvegarde
+externe, télécharger régulièrement les ZIP depuis l'interface ou copier `var/`
+par SFTP/rsync ; une tâche cron Infomaniak peut aussi lancer
+`bin/backup-media.php` (voir §9).
 
 
 ## 11. Coûts
@@ -406,3 +488,20 @@ Depuis la V1, chaque collection possède son propre journal
 coûts estimés sont comptés séparément par collection, la clé API restant commune
 et stockée côté serveur. L'administrateur peut désactiver les fonctionnalités IA
 pour un compte depuis `/admin` (les appels sont alors refusés pour ce compte).
+
+La V2 individualise en plus des **quotas** par compte (`var/users.json`) :
+reconnaissances par mois, albums valorisés par mois, budget mensuel estimé en
+euros, espace de stockage, autorisation par fonctionnalité et option « sans
+limite ». Ils sont vérifiés côté serveur avant chaque appel et réservés de façon
+atomique sous verrou pour couvrir les requêtes simultanées ; un dépassement
+renvoie un message explicite sans bloquer l'ajout manuel ni la consultation. Les
+compteurs mensuels repartent seuls au changement de mois, sans tâche planifiée.
+Les coûts affichés sont des **estimations** calculées à partir de la grille
+`ai.pricing` et des tokens réellement retournés par l'API : ils ne constituent
+pas un relevé de facturation.
+
+Pour ajuster les tarifs sans toucher au code, modifier `ai.pricing.models`
+(prix par million de tokens, heures pleines et creuses) et
+`ai.pricing.usd_to_eur` dans `config/config.php`. Les coûts forfaitaires de
+réservation (`quotas.recognition_eur`, `quotas.valuation_album_eur`) ne servent
+qu'à contrôler le plafond budgétaire avant l'appel.

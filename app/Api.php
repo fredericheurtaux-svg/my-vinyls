@@ -146,7 +146,7 @@ final class Api
      */
     public static function valueAlbums(): never
     {
-        self::requireAi();
+        self::requireAi(Quota::VALUATION);
         $payload = Request::payload();
         $collectionScope = (string) ($payload['scope'] ?? 'selection') === 'collection';
         $ids = array_values(array_filter(
@@ -204,7 +204,18 @@ final class Api
             ]);
         }
 
-        $valuation = Valuation::estimate($requested);
+        // Une requête peut couvrir plusieurs lots d'API : le quota se compte en albums traités.
+        $user = Auth::user();
+        $reservation = $user === null ? null : Quota::reserve($user, Quota::VALUATION, count($requested));
+
+        try {
+            $valuation = Valuation::estimate($requested, null, $reservation);
+        } catch (\Throwable $error) {
+            if ($reservation !== null) {
+                Quota::release($reservation);
+            }
+            throw $error;
+        }
 
         // Sauvegarde immédiate : un import interrompu ne perd rien.
         $albums = $valuation['patches'] === [] ? [] : Collection::updateEach($valuation['patches']);
@@ -299,108 +310,29 @@ final class Api
 
     public static function exportCsv(): never
     {
-        $rows = [[
-            'artiste', 'album', 'annee', 'genres', 'styles', 'categorie', 'proprietaire',
-            'valeur_basse_eur', 'valeur_haute_eur', 'valeur_moyenne_eur', 'valorise_le', 'source_valeur',
-            'statut', 'date_ajout', 'commentaire', 'pochette', 'musicbrainz_id',
-        ]];
-
-        foreach (Collection::albums() as $album) {
-            $market = is_array($album['market'] ?? null) ? $album['market'] : [];
-            $rows[] = [
-                (string) ($album['artist'] ?? ''),
-                (string) ($album['album'] ?? ''),
-                $album['year'] === null ? '' : (string) $album['year'],
-                implode(', ', (array) ($album['genres'] ?? [])),
-                implode(', ', (array) ($album['styles'] ?? [])),
-                (string) ($album['category'] ?? ''),
-                (string) ($album['owner'] ?? ''),
-                self::number($market['low_eur'] ?? null),
-                self::number($market['high_eur'] ?? null),
-                self::number($market['value_eur'] ?? null),
-                (string) ($market['checked_at'] ?? ''),
-                (string) ($market['source'] ?? ''),
-                (string) ($album['status'] ?? ''),
-                (string) ($album['added_at'] ?? ''),
-                (string) ($album['comment'] ?? ''),
-                (string) ($album['media']['cover'] ?? ''),
-                (string) ($album['musicbrainz_id'] ?? ''),
-            ];
-        }
-
-        $handle = fopen('php://temp', 'r+');
-        if ($handle === false) {
-            Response::error('Export impossible.', 500);
-        }
-        fwrite($handle, "\xEF\xBB\xBF");
-        foreach ($rows as $row) {
-            fputcsv($handle, $row, ';', '"', '\\');
-        }
-        rewind($handle);
-        $csv = (string) stream_get_contents($handle);
-        fclose($handle);
-
-        header('Content-Type: text/csv; charset=utf-8');
-        header('Cache-Control: no-store, private');
-        header('Vary: Cookie');
-        header('Content-Disposition: attachment; filename="vinyles-' . date('Y-m-d') . '.csv"');
-        header('Content-Length: ' . strlen($csv));
-        echo $csv;
-        exit;
+        Export::csv();
     }
 
-    /** Archive ZIP de la collection et des photos, hors configuration (clés API). */
+    public static function exportJson(): never
+    {
+        Export::json();
+    }
+
+    /** Archive ZIP de la collection, des réglages et des photographies. */
     public static function backup(): never
     {
-        if (!class_exists('\ZipArchive')) {
-            $json = json_encode(Collection::read(), JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
-            header('Content-Type: application/json; charset=utf-8');
-            header('Content-Disposition: attachment; filename="collection-' . date('Y-m-d') . '.json"');
-            echo $json;
-            exit;
-        }
-
-        $tmp = Config::path('tmp') . '/backup-' . bin2hex(random_bytes(6)) . '.zip';
-        $zip = new \ZipArchive();
-        if ($zip->open($tmp, \ZipArchive::CREATE | \ZipArchive::OVERWRITE) !== true) {
-            Response::error('Création de l\'archive impossible.', 500);
-        }
-
-        $zip->addFromString(
-            'collection.json',
-            (string) json_encode(Collection::read(), JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES),
-        );
-
-        foreach (['originals', 'covers', 'thumbs'] as $kind) {
-            $directory = Context::path('media', $kind);
-            foreach (glob($directory . '/*') ?: [] as $path) {
-                if (is_file($path)) {
-                    $zip->addFile($path, 'media/' . $kind . '/' . basename($path));
-                }
-            }
-        }
-
-        $zip->close();
-
-        header('Content-Type: application/zip');
-        header('Content-Disposition: attachment; filename="vinyles-' . date('Y-m-d') . '.zip"');
-        header('Content-Length: ' . filesize($tmp));
-        readfile($tmp);
-        @unlink($tmp);
-        exit;
+        $originals = (string) Request::query('originals', '1');
+        Export::backup($originals !== '0');
     }
 
-    /** Les fonctionnalités IA peuvent être coupées pour un compte. */
-    public static function requireAi(): void
+    /** Les fonctionnalités IA peuvent être coupées pour un compte ou une catégorie. */
+    public static function requireAi(string $category = Quota::RECOGNITION): void
     {
-        if (!Auth::aiEnabled()) {
-            Response::error('Les fonctionnalités IA sont désactivées pour ce compte.', 403);
+        $user = Auth::user();
+        if ($user === null) {
+            Response::error('Authentification requise.', 401);
         }
-    }
-
-    private static function number(mixed $value): string
-    {
-        return is_numeric($value) ? (string) round((float) $value, 2) : '';
+        Quota::assertAi($user, $category);
     }
 
     /** @return array<string, int> */

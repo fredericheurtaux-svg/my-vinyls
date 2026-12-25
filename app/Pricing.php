@@ -19,6 +19,9 @@ final class Pricing
         ],
     ];
 
+    /** Taux de conversion indicatif, configurable via `ai.pricing.usd_to_eur`. */
+    private const DEFAULT_USD_TO_EUR = 0.92;
+
     private const MIN_PX = 544 * 544;
     private const MAX_PX = 1300 * 1300;
     private const MAX_TOKENS = 1024;
@@ -41,8 +44,9 @@ final class Pricing
      */
     public static function estimateCost(array $usage, ?int $timestamp = null): array
     {
-        $model = $usage['model'] ?? 'deepseek-flash';
-        $rates = self::TABLE[$model] ?? self::TABLE['deepseek-flash'];
+        $model = (string) ($usage['model'] ?? 'deepseek-flash');
+        $table = self::models();
+        $rates = $table[$model] ?? $table['deepseek-flash'];
         $key = self::isPeak($timestamp) ? 'peak' : 'offPeak';
 
         $prompt = (int) ($usage['promptTokens'] ?? 0);
@@ -57,6 +61,49 @@ final class Pricing
         ) / 1e6;
 
         return ['usd' => $usd, 'rate' => $key];
+    }
+
+    /**
+     * Table de tarifs effective : valeurs intégrées, surchargées par la configuration.
+     *
+     * @return array<string, array<string, array{peak: float, offPeak: float}>>
+     */
+    public static function models(): array
+    {
+        $configured = Config::get('ai.pricing.models', []);
+        if (!is_array($configured)) {
+            return self::TABLE;
+        }
+        $table = self::TABLE;
+        foreach ($configured as $name => $rates) {
+            if (!is_string($name) || !is_array($rates)) {
+                continue;
+            }
+            $clean = [];
+            foreach (['inputCacheMiss', 'inputCacheHit', 'output'] as $kind) {
+                $values = $rates[$kind] ?? null;
+                if (!is_array($values) || !isset($values['peak'], $values['offPeak'])) {
+                    continue 2;
+                }
+                $clean[$kind] = ['peak' => (float) $values['peak'], 'offPeak' => (float) $values['offPeak']];
+            }
+            $table[$name] = $clean;
+        }
+
+        return $table;
+    }
+
+    /** Taux indicatif USD → EUR (estimation de budget, pas un cours de change). */
+    public static function usdToEur(): float
+    {
+        $rate = (float) Config::get('ai.pricing.usd_to_eur', self::DEFAULT_USD_TO_EUR);
+
+        return $rate > 0 ? $rate : self::DEFAULT_USD_TO_EUR;
+    }
+
+    public static function toEur(float $usd): float
+    {
+        return round($usd * self::usdToEur(), 6);
     }
 
     /** Estimation des tokens image facturés, selon la taille réellement envoyée. */
@@ -76,7 +123,8 @@ final class Pricing
         return [
             'table' => self::TABLE,
             'peakNow' => self::isPeak(),
-            'note' => 'USD par million de tokens ; heures pleines 01–04 et 06–10 UTC, du lundi au vendredi.',
+            'usdToEur' => self::usdToEur(),
+            'note' => 'USD par million de tokens ; heures pleines 01–04 et 06–10 UTC, du lundi au vendredi. Montants estimés, pas facturés.',
         ];
     }
 }

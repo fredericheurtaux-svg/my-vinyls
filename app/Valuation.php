@@ -28,7 +28,7 @@ final class Valuation
      *     metrics: array<string, mixed>
      * }
      */
-    public static function estimate(array $items, ?Estimator $estimator = null): array
+    public static function estimate(array $items, ?Estimator $estimator = null, ?string $reservation = null): array
     {
         $estimator ??= \Vinyle\Ai\Factory::estimator();
         $now = Text::nowIso();
@@ -40,33 +40,47 @@ final class Valuation
         $cacheHitTokens = 0;
         $startedAt = hrtime(true);
 
-        foreach (array_chunk($items, self::BATCH_SIZE) as $batch) {
-            $prepared = [];
-            foreach ($batch as $item) {
-                $prepared[] = [
-                    'id' => $item['id'],
-                    'artist' => $item['artist'],
-                    'album' => $item['album'],
-                ];
-            }
-
-            $result = $estimator->estimateValues([
-                'system' => Prompts::VALUATION_SYSTEM,
-                'user' => Prompts::valuationUser($prepared),
-            ]);
-
-            $promptTokens += $result['usage']['promptTokens'];
-            $completionTokens += $result['usage']['completionTokens'];
-            $cacheHitTokens += $result['usage']['cacheHitTokens'];
-
-            foreach (self::normalize($result['json'], $prepared, $now) as $id => $market) {
-                if ($market === null) {
-                    $skipped[] = $id;
-                    continue;
+        try {
+            foreach (array_chunk($items, self::BATCH_SIZE) as $batch) {
+                $prepared = [];
+                foreach ($batch as $item) {
+                    $prepared[] = [
+                        'id' => $item['id'],
+                        'artist' => $item['artist'],
+                        'album' => $item['album'],
+                    ];
                 }
-                $patches[$id] = ['market' => $market];
-                $priced[] = $id;
+
+                $result = $estimator->estimateValues([
+                    'system' => Prompts::VALUATION_SYSTEM,
+                    'user' => Prompts::valuationUser($prepared),
+                ]);
+
+                $promptTokens += $result['usage']['promptTokens'];
+                $completionTokens += $result['usage']['completionTokens'];
+                $cacheHitTokens += $result['usage']['cacheHitTokens'];
+
+                foreach (self::normalize($result['json'], $prepared, $now) as $id => $market) {
+                    if ($market === null) {
+                        $skipped[] = $id;
+                        continue;
+                    }
+                    $patches[$id] = ['market' => $market];
+                    $priced[] = $id;
+                }
             }
+        } catch (\Throwable $error) {
+            Usage::record(Usage::VALUATION, [
+                'provider' => $estimator->name(),
+                'model' => $estimator->model(),
+                'albums' => 0,
+                'priced' => count($priced),
+                'skipped' => count($skipped),
+                'total_ms' => (int) round((hrtime(true) - $startedAt) / 1_000_000),
+                'success' => false,
+                'cost_usd' => 0.0,
+            ], $reservation);
+            throw $error;
         }
 
         $finishedAt = hrtime(true);
@@ -90,10 +104,14 @@ final class Valuation
             'cache_hit_tokens' => $cacheHitTokens,
             'cost_usd' => round($cost['usd'], 8),
             'rate' => $cost['rate'],
+            'requests' => (int) ceil(count($items) / self::BATCH_SIZE),
+            'success' => true,
         ];
 
         if ($items !== []) {
-            Usage::record(Usage::VALUATION, $metrics);
+            Usage::record(Usage::VALUATION, $metrics, $reservation);
+        } elseif ($reservation !== null) {
+            Quota::release($reservation);
         }
 
         return [

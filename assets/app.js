@@ -7,18 +7,23 @@
     const account = boot.user || {};
     let csrf = boot.csrf || '';
 
+    // Préférences d'affichage : le stockage local prime, sinon celles de la collection.
+    const serverDisplay = (boot.settings && boot.settings.display) || {};
+    const storedValueDir = localStorage.getItem('vinyle.valueDir');
+
     const state = {
         albums: [],
         counters: { total: 0, validated: 0, pending: 0 },
         meta: null,
+        settings: boot.settings || null,
         query: '',
-        sort: localStorage.getItem('vinyle.sort') || 'artist',
-        valueDir: localStorage.getItem('vinyle.valueDir') === 'asc' ? 1 : -1,
-        view: localStorage.getItem('vinyle.view') || 'grid',
+        sort: localStorage.getItem('vinyle.sort') || sortForUi(serverDisplay.sort) || 'artist',
+        valueDir: storedValueDir ? (storedValueDir === 'asc' ? 1 : -1) : (serverDisplay.value_dir === 'asc' ? 1 : -1),
+        view: localStorage.getItem('vinyle.view') || serverDisplay.view || 'grid',
         pendingOnly: false,
         owner: '',
         unvaluedOnly: false,
-        coverSize: Number(localStorage.getItem('vinyle.coverSize')) || 150,
+        coverSize: Number(localStorage.getItem('vinyle.coverSize')) || Number(serverDisplay.cover_size) || 150,
         selecting: false,
         selected: new Set(),
         importId: null,
@@ -78,6 +83,11 @@
 
     function owners() {
         const names = new Map();
+        const configured = state.settings && Array.isArray(state.settings.owners) ? state.settings.owners : [];
+        configured.forEach((value) => {
+            const name = String(value || '').trim();
+            if (name) names.set(normalize(name), name);
+        });
         state.albums.forEach((album) => {
             const name = String(album.owner || '').trim();
             if (name) names.set(normalize(name), name);
@@ -144,6 +154,15 @@
         const sorted = [...albums];
         if (state.sort === 'title') {
             sorted.sort((a, b) => collator.compare(a.album || '', b.album || '') || collator.compare(a.artist || '', b.artist || ''));
+        } else if (state.sort === 'year') {
+            sorted.sort((a, b) => {
+                const left = Number(a.year) || 0;
+                const right = Number(b.year) || 0;
+                if (left === right) return collator.compare(a.artist || '', b.artist || '');
+                if (left === 0) return 1;
+                if (right === 0) return -1;
+                return left - right;
+            });
         } else if (state.sort === 'added') {
             sorted.sort((a, b) => String(b.added_at || '').localeCompare(String(a.added_at || '')));
         } else if (state.sort === 'value') {
@@ -1430,6 +1449,7 @@
         state.selected = new Set();
         state.importId = null;
         state.meta = null;
+        state.settings = null;
         try {
             Object.keys(localStorage)
                 .filter((key) => key.startsWith('vinyle.'))
@@ -1480,8 +1500,9 @@
                     <li><button type="button" id="menu-owner"${disabled}>Affecter un propriétaire<span class="hint">${esc(hint)}</span></button></li>
                     <li><button type="button" id="menu-revalue"${aiOff ? ' disabled' : ''}>Revaloriser la collection<span class="hint">${esc(aiHint || (state.albums.length === 1 ? '1 vinyle' : `${number.format(state.albums.length)} vinyles`))}</span></button></li>
                     <li><button type="button" id="menu-diagnostic">Réglages et diagnostic</button></li>
-                    <li><a href="${basePath}/api/export.csv">Exporter en CSV</a></li>
-                    <li><a href="${basePath}/api/backup">Sauvegarder la collection</a></li>
+                    <li><button type="button" id="menu-account">Mon compte</button></li>
+                    <li><button type="button" id="menu-customize">Personnaliser ma collection</button></li>
+                    <li><button type="button" id="menu-backup">Exporter, sauvegarder, restaurer</button></li>
                     ${admin}
                     <li><a href="${basePath}/password">Changer mon mot de passe</a></li>
                     <li><button type="button" id="menu-logout" class="danger">Se déconnecter</button></li>
@@ -1498,6 +1519,9 @@
         sheet.querySelector('#menu-owner').addEventListener('click', openOwnerAssign);
         sheet.querySelector('#menu-revalue').addEventListener('click', openRevaluation);
         sheet.querySelector('#menu-diagnostic').addEventListener('click', openDiagnostic);
+        sheet.querySelector('#menu-account').addEventListener('click', openAccount);
+        sheet.querySelector('#menu-customize').addEventListener('click', openCustomize);
+        sheet.querySelector('#menu-backup').addEventListener('click', openBackupPanel);
         sheet.querySelector('#menu-logout').addEventListener('click', logout);
     }
 
@@ -1555,8 +1579,8 @@
                 </dl>
 
                 <div class="actions">
-                    <a class="ghost" role="button" href="${basePath}/api/export.csv" style="min-height:44px;display:inline-flex;align-items:center;padding:0 14px;border-radius:6px;text-decoration:none">Exporter en CSV</a>
-                    <a class="ghost" role="button" href="${basePath}/api/backup" style="min-height:44px;display:inline-flex;align-items:center;padding:0 14px;border-radius:6px;text-decoration:none">Sauvegarder</a>
+                    <a class="ghost link-button" role="button" href="${basePath}/api/export.csv">Exporter en CSV</a>
+                    <a class="ghost link-button" role="button" href="${basePath}/api/backup">Sauvegarder</a>
                 </div>
                 <p class="muted" style="margin-top:14px">Journal limité aux 500 derniers appels facturés.</p>
                 <p class="muted">${esc(meta.pricing ? meta.pricing.note : '')}</p>
@@ -1576,6 +1600,583 @@
                 const node = slot();
                 if (node) node.innerHTML = `<p class="muted">${esc(failure.message)}</p>`;
             });
+    }
+
+    // --- Préférences d'affichage partagées avec le serveur ------------------
+
+    let displayTimer = null;
+
+    function saveDisplay(patch) {
+        if (!state.settings) {
+            state.settings = { owners: [], categories: [], styles: [], display: {} };
+        }
+        const display = Object.assign({}, state.settings.display || {}, patch);
+        state.settings.display = display;
+        clearTimeout(displayTimer);
+        displayTimer = setTimeout(() => {
+            request('/api/settings', { method: 'PATCH', body: { display } })
+                .then((data) => {
+                    if (data && data.settings) state.settings = data.settings;
+                })
+                .catch((error) => console.warn(error));
+        }, 500);
+    }
+
+    function sortForServer(sort) {
+        return sort === 'title' ? 'album' : sort;
+    }
+
+    function sortForUi(sort) {
+        return sort === 'album' ? 'title' : sort;
+    }
+
+    // --- Formats -----------------------------------------------------------
+
+    function formatBytes(bytes) {
+        const value = Number(bytes) || 0;
+        if (value < 1024) return `${number.format(value)} o`;
+        if (value < 1024 * 1024) return `${(value / 1024).toLocaleString('fr-FR', { maximumFractionDigits: 1 })} Ko`;
+        if (value < 1024 * 1024 * 1024) return `${(value / (1024 * 1024)).toLocaleString('fr-FR', { maximumFractionDigits: 1 })} Mo`;
+        return `${(value / (1024 * 1024 * 1024)).toLocaleString('fr-FR', { maximumFractionDigits: 2 })} Go`;
+    }
+
+    function euroFine(value) {
+        const amount = Number(value) || 0;
+        if (amount > 0 && amount < 0.01) return `${amount.toLocaleString('fr-FR', { maximumFractionDigits: 5 })} €`;
+        return amount.toLocaleString('fr-FR', { style: 'currency', currency: 'EUR', maximumFractionDigits: 4 });
+    }
+
+    function monthLabel(key) {
+        const match = /^(\d{4})-(\d{2})$/.exec(String(key || ''));
+        return match ? `${match[2]}/${match[1]}` : (key || '—');
+    }
+
+    // --- Quotas et consommation --------------------------------------------
+
+    function quotaValue(dimension, value) {
+        const amount = Number(value) || 0;
+        if (dimension.unit === 'Mo') return `${number.format(amount)} Mo`;
+        if (dimension.unit === '€') return euroFine(amount);
+        return number.format(amount);
+    }
+
+    function meterHtml(dimension) {
+        const limited = dimension.limit !== null && Number(dimension.limit) > 0;
+        const classes = ['meter'];
+        if (dimension.reached) classes.push('is-reached');
+        else if (dimension.near) classes.push('is-near');
+        const percent = dimension.percent === null || dimension.percent === undefined ? 0 : Math.min(100, Math.max(0, Number(dimension.percent)));
+        const value = limited
+            ? `${quotaValue(dimension, dimension.used)} / ${quotaValue(dimension, dimension.limit)}`
+            : `${quotaValue(dimension, dimension.used)} · illimité`;
+        return `<div class="${classes.join(' ')}">
+            <div class="meter-head">
+                <span class="meter-label">${esc(dimension.label || '')}</span>
+                <span class="meter-value">${esc(value)}</span>
+            </div>
+            <div class="meter-bar"><span style="width:${percent}%"></span></div>
+        </div>`;
+    }
+
+    function metersHtml(quota) {
+        if (!quota || !quota.dimensions) return '';
+        return ['recognitions', 'valuations', 'budget', 'storage']
+            .map((key) => quota.dimensions[key])
+            .filter(Boolean)
+            .map(meterHtml)
+            .join('');
+    }
+
+    function quotaNotices(quota) {
+        if (!quota) return '';
+        const notes = [];
+        const ai = quota.ai || {};
+        if (ai.recognition === false) notes.push('La reconnaissance des pochettes est désactivée pour ce compte.');
+        if (ai.valuation === false) notes.push('La valorisation est désactivée pour ce compte.');
+        const dimensions = quota.dimensions || {};
+        Object.keys(dimensions).forEach((key) => {
+            const dimension = dimensions[key];
+            if (dimension && dimension.reached) notes.push(`Quota atteint : ${String(dimension.label || key).toLowerCase()}.`);
+        });
+        if (quota.unlimited) notes.push('Aucune limite de consommation n’est configurée pour ce compte.');
+        return notes.map((text) => `<p class="field-hint">${esc(text)}</p>`).join('');
+    }
+
+    function usageBlockHtml(usage) {
+        const categories = (usage && usage.categories) || {};
+        const blocks = ['recognition', 'valuation'].map((key) => categories[key]).filter(Boolean);
+        if (blocks.length === 0) return '<p class="muted">Aucune consommation enregistrée.</p>';
+        const plural = (value, word) => `${number.format(value)} ${word}${Number(value) > 1 ? 's' : ''}`;
+        const rows = blocks.map((block) => {
+            const label = `<dt>${esc(block.label || block.key || '—')}</dt>`;
+            if (!Number(block.requests)) return `${label}<dd class="muted">Aucun appel</dd>`;
+            return `${label}<dd>${plural(block.requests, 'appel')} · ${plural(block.albums || 0, 'album')}`
+                + `${Number(block.failed) ? ` · ${number.format(block.failed)} échec${Number(block.failed) > 1 ? 's' : ''}` : ''}<br>`
+                + `${number.format(block.prompt_tokens || 0)} tokens entrée · ${number.format(block.completion_tokens || 0)} sortie<br>`
+                + `Coût estimé ${euroFine(block.cost_eur || 0)}</dd>`;
+        });
+        const total = usage.total;
+        if (total && Number(total.requests)) {
+            rows.push(`<dt>Total</dt><dd>${plural(total.requests, 'appel')} · ${plural(total.albums || 0, 'album')}<br>`
+                + `${number.format(total.prompt_tokens || 0)} entrée · ${number.format(total.completion_tokens || 0)} sortie<br>`
+                + `Coût estimé ${euroFine(total.cost_eur || 0)}</dd>`);
+        }
+        return `<dl>${rows.join('')}</dl>`;
+    }
+
+    function usageHistoryHtml(report) {
+        const history = (report && report.history) || [];
+        if (history.length === 0) return '';
+        const rows = history.map((entry) => `<dt>${esc(monthLabel(entry.label))}</dt>`
+            + `<dd>${number.format(entry.requests || 0)} appel${Number(entry.requests) > 1 ? 's' : ''} · `
+            + `${number.format(entry.albums || 0)} album${Number(entry.albums) > 1 ? 's' : ''} · `
+            + `${euroFine(entry.cost_eur || 0)}</dd>`).join('');
+        return `<details><summary>Historique mensuel</summary><dl>${rows}</dl></details>`;
+    }
+
+    function monthOptions(report) {
+        const current = (report && report.month) || '';
+        const keys = [];
+        if (current) keys.push(current);
+        ((report && report.history) || []).forEach((entry) => {
+            const key = String(entry.label || '');
+            if (/^\d{4}-\d{2}$/.test(key) && !keys.includes(key)) keys.push(key);
+        });
+        return keys.map((key) => `<option value="${esc(key)}"${key === current ? ' selected' : ''}>${esc(monthLabel(key))}</option>`).join('');
+    }
+
+    function usageReportHtml(report) {
+        if (!report) return '';
+        return `<p class="field-label">Mois de ${esc(monthLabel(report.month))}</p>${usageBlockHtml(report.month_summary)}`
+            + `<p class="field-label">Depuis la création du compte</p>${usageBlockHtml(report.all_time)}`
+            + usageHistoryHtml(report)
+            + (report.estimate_note ? `<p class="muted">${esc(report.estimate_note)}</p>` : '');
+    }
+
+    // --- Mon compte --------------------------------------------------------
+
+    function openAccount() {
+        openSheet(`
+            <div class="sheet-head">
+                <h2>Mon compte</h2>
+                <button type="button" class="icon" data-close aria-label="Fermer">&times;</button>
+            </div>
+            <div class="sheet-body" id="account-body"><p class="muted">Chargement…</p></div>
+        `);
+        sheet.querySelector('[data-close]').addEventListener('click', closeSheet);
+        request('/api/account')
+            .then((data) => {
+                const body = sheet.querySelector('#account-body');
+                if (body) renderAccount(body, data.account);
+            })
+            .catch((failure) => {
+                const body = sheet.querySelector('#account-body');
+                if (body) body.innerHTML = `<p class="muted">${esc(failure.message)}</p>`;
+            });
+    }
+
+    function renderAccount(body, summary) {
+        const user = summary.user || {};
+        const collection = summary.collection || {};
+        const albums = summary.albums || {};
+        const storage = summary.storage || {};
+        const quota = summary.quota || {};
+        const usage = summary.usage || {};
+        const presets = (state.meta && state.meta.presets) || [];
+        const resolution = (user.preferences && user.preferences.resolution) || (state.meta && state.meta.default_resolution) || '';
+        const resolutionOptions = presets.map((preset) => `<option value="${esc(preset.name)}"${preset.name === resolution ? ' selected' : ''}>${esc(preset.label || preset.name)}</option>`).join('');
+        const created = user.created_at ? formatDate(user.created_at) : '—';
+        const lastLogin = user.last_login_at ? formatDate(user.last_login_at) : 'jamais';
+
+        body.innerHTML = `
+            <dl class="account-info">
+                <dt>Identifiant</dt><dd>${esc(user.login || '—')}</dd>
+                <dt>Rôle</dt><dd>${user.role === 'admin' ? 'Administrateur du site' : 'Gestionnaire de collection'}</dd>
+                <dt>Collection</dt><dd>${esc(collection.name || 'Ma collection')}</dd>
+                <dt>Vinyles</dt><dd>${number.format((albums.total || state.albums.length || 0))}${Number(albums.pending) ? ` · ${number.format(albums.pending)} à valider` : ''}</dd>
+                <dt>Stockage utilisé</dt><dd>${formatBytes(storage.bytes || 0)} · ${number.format(storage.files || 0)} fichier${Number(storage.files) > 1 ? 's' : ''}</dd>
+                <dt>Compte créé le</dt><dd>${esc(created)}</dd>
+                <dt>Dernière connexion</dt><dd>${esc(lastLogin)}</dd>
+            </dl>
+
+            <h3 class="section">Quotas</h3>
+            <div id="account-quotas" class="meters">${metersHtml(quota)}</div>
+            <div id="account-quota-notes">${quotaNotices(quota)}</div>
+
+            <h3 class="section">Consommation des API</h3>
+            <label class="field">Mois
+                <select id="account-month">${monthOptions(usage)}</select>
+            </label>
+            <div id="account-usage">${usageReportHtml(usage)}</div>
+
+            <h3 class="section">Mes préférences</h3>
+            <form id="account-form" class="admin-form">
+                <label class="field">Nom affiché
+                    <input id="account-name" type="text" maxlength="80" value="${esc(user.display_name || '')}" required>
+                </label>
+                <label class="field">Résolution de reconnaissance
+                    <select id="account-resolution">${resolutionOptions}</select>
+                </label>
+                <p class="field-hint">Cette résolution est la valeur proposée par défaut lors d’un import.</p>
+                <div class="actions">
+                    <button type="submit" class="primary">Enregistrer</button>
+                    <a class="ghost link-button" role="button" href="${basePath}/password">Changer mon mot de passe</a>
+                </div>
+                <p id="account-message" class="field-hint" hidden></p>
+            </form>
+        `;
+
+        const monthSelect = body.querySelector('#account-month');
+        monthSelect.addEventListener('change', async () => {
+            const message = body.querySelector('#account-message');
+            try {
+                const data = await request(`/api/account/usage?month=${encodeURIComponent(monthSelect.value)}`);
+                body.querySelector('#account-usage').innerHTML = usageReportHtml(data.usage);
+                body.querySelector('#account-quotas').innerHTML = metersHtml(data.quota);
+                body.querySelector('#account-quota-notes').innerHTML = quotaNotices(data.quota);
+                if (message) message.hidden = true;
+            } catch (failure) {
+                if (message) {
+                    message.hidden = false;
+                    message.textContent = failure.message;
+                }
+            }
+        });
+
+        body.querySelector('#account-form').addEventListener('submit', async (event) => {
+            event.preventDefault();
+            if (state.busy) return;
+            state.busy = true;
+            const message = body.querySelector('#account-message');
+            try {
+                const data = await request('/api/account', {
+                    method: 'PATCH',
+                    body: {
+                        display_name: body.querySelector('#account-name').value.trim(),
+                        preferences: { resolution: body.querySelector('#account-resolution').value },
+                    },
+                });
+                account.display_name = data.account.user.display_name;
+                if (message) {
+                    message.hidden = false;
+                    message.textContent = 'Préférences enregistrées.';
+                }
+            } catch (failure) {
+                if (message) {
+                    message.hidden = false;
+                    message.textContent = failure.message;
+                }
+            } finally {
+                state.busy = false;
+            }
+        });
+    }
+
+    // --- Personnalisation de la collection ---------------------------------
+
+    const LIST_KINDS = {
+        owner: { key: 'owners', label: 'Propriétaires', add: 'Ajouter un propriétaire', unit: 'propriétaire' },
+        category: { key: 'categories', label: 'Catégories d’intercalaires', add: 'Ajouter une catégorie', unit: 'catégorie' },
+        style: { key: 'styles', label: 'Styles musicaux', add: 'Ajouter un style', unit: 'style' },
+    };
+
+    function settingList(kind) {
+        const key = LIST_KINDS[kind].key;
+        const settings = state.settings || {};
+        return Array.isArray(settings[key]) ? settings[key] : [];
+    }
+
+    function openCustomize() {
+        openSheet(`
+            <div class="sheet-head">
+                <h2>Personnaliser ma collection</h2>
+                <button type="button" class="icon" data-close aria-label="Fermer">&times;</button>
+            </div>
+            <div class="sheet-body" id="customize-body"><p class="muted">Chargement…</p></div>
+        `);
+        sheet.querySelector('[data-close]').addEventListener('click', closeSheet);
+        request('/api/settings')
+            .then((data) => {
+                if (data && data.settings) state.settings = data.settings;
+                renderCustomize();
+            })
+            .catch((failure) => {
+                const body = sheet.querySelector('#customize-body');
+                if (body) body.innerHTML = `<p class="muted">${esc(failure.message)}</p>`;
+            });
+    }
+
+    function customizeMessage(text) {
+        const node = sheet.querySelector('#customize-message');
+        if (!node) return;
+        node.hidden = !text;
+        node.textContent = text || '';
+    }
+
+    function renderCustomize() {
+        const body = sheet.querySelector('#customize-body');
+        if (!body) return;
+        const previous = body.querySelector('#customize-message');
+        const kept = previous && !previous.hidden ? previous.textContent : '';
+        const blocks = Object.keys(LIST_KINDS).map((kind) => {
+            const names = settingList(kind);
+            const labels = LIST_KINDS[kind];
+            const rows = names.length === 0
+                ? '<li class="muted">Aucune valeur enregistrée.</li>'
+                : names.map((name) => `<li class="settings-item"><span>${esc(name)}</span>`
+                    + `<button type="button" class="ghost" data-remove="${kind}" data-name="${esc(name)}" aria-label="Supprimer ${esc(name)}">Supprimer</button></li>`).join('');
+            return `<section class="settings-block">
+                <h3 class="section">${esc(labels.label)}</h3>
+                <ul class="settings-list">${rows}</ul>
+                <form class="settings-add" data-add="${kind}">
+                    <div class="field-row">
+                        <input type="text" name="value" maxlength="60" placeholder="${esc(labels.add)}" aria-label="${esc(labels.add)}">
+                        <button type="submit" class="primary">Ajouter</button>
+                    </div>
+                </form>
+                <div class="settings-reassign" data-reassign="${kind}" hidden></div>
+            </section>`;
+        }).join('');
+
+        body.innerHTML = `<p id="customize-message" class="alert" hidden></p>${blocks}
+            <p class="field-hint">La vue, le tri et la taille des pochettes sont enregistrés automatiquement depuis l’écran principal.</p>`;
+
+        const message = body.querySelector('#customize-message');
+        if (kept) {
+            message.hidden = false;
+            message.textContent = kept;
+        }
+
+        body.querySelectorAll('form[data-add]').forEach((form) => {
+            form.addEventListener('submit', async (event) => {
+                event.preventDefault();
+                const kind = form.dataset.add;
+                const input = form.querySelector('input[name="value"]');
+                const value = input.value.trim();
+                if (value === '') return;
+                const existing = settingList(kind);
+                if (existing.some((name) => normalize(name) === normalize(value))) {
+                    customizeMessage('Cette valeur existe déjà.');
+                    return;
+                }
+                try {
+                    const key = LIST_KINDS[kind].key;
+                    const data = await request('/api/settings', {
+                        method: 'PATCH',
+                        body: { [key]: existing.concat([value]) },
+                    });
+                    if (data && data.settings) state.settings = data.settings;
+                    customizeMessage('');
+                    renderCustomize();
+                    render();
+                } catch (failure) {
+                    customizeMessage(failure.message);
+                }
+            });
+        });
+
+        body.querySelectorAll('button[data-remove]').forEach((button) => {
+            button.addEventListener('click', () => prepareRemove(body, button.dataset.remove, button.dataset.name));
+        });
+    }
+
+    function prepareRemove(body, kind, name) {
+        customizeMessage('');
+        const block = body.querySelector(`.settings-reassign[data-reassign="${kind}"]`);
+        if (!block) return;
+        block.hidden = true;
+        block.innerHTML = '';
+
+        if (kind === 'style') {
+            dropSetting(body, kind, name, null);
+            return;
+        }
+
+        const field = kind === 'owner' ? 'owner' : 'category';
+        const used = state.albums.filter((album) => normalize(album[field] || '') === normalize(name)).length;
+        const targets = settingList(kind).filter((value) => normalize(value) !== normalize(name));
+        if (used === 0) {
+            dropSetting(body, kind, name, null);
+            return;
+        }
+        if (targets.length === 0) {
+            customizeMessage(`${number.format(used)} album${used > 1 ? 's utilisent' : ' utilise'} cette valeur : ajoutez d’abord une autre ${LIST_KINDS[kind].unit} pour pouvoir les réaffecter.`);
+            return;
+        }
+
+        block.hidden = false;
+        block.innerHTML = `<p class="field-label">${number.format(used)} album${used > 1 ? 's utilisent' : ' utilise'} « ${esc(name)} ». Réaffecter vers :</p>
+            <div class="field-row">
+                <select data-reassign-select>${targets.map((value) => `<option value="${esc(value)}">${esc(value)}</option>`).join('')}</select>
+                <button type="button" class="primary" data-reassign-confirm>Réaffecter et supprimer</button>
+                <button type="button" class="ghost" data-reassign-cancel>Annuler</button>
+            </div>`;
+        block.querySelector('[data-reassign-confirm]').addEventListener('click', () => {
+            const select = block.querySelector('[data-reassign-select]');
+            dropSetting(body, kind, name, select.value);
+        });
+        block.querySelector('[data-reassign-cancel]').addEventListener('click', () => {
+            block.hidden = true;
+            block.innerHTML = '';
+        });
+    }
+
+    async function dropSetting(body, kind, name, reassign) {
+        try {
+            if (kind === 'style') {
+                const key = LIST_KINDS[kind].key;
+                const values = settingList(kind).filter((value) => normalize(value) !== normalize(name));
+                const data = await request('/api/settings', { method: 'PATCH', body: { [key]: values } });
+                if (data && data.settings) state.settings = data.settings;
+            } else {
+                const data = await request(`/api/settings/${kind}/remove`, {
+                    method: 'POST',
+                    body: { name, reassign: reassign || null },
+                });
+                if (data && data.settings) state.settings = data.settings;
+            }
+            customizeMessage('');
+            renderCustomize();
+            render();
+            if (reassign && state.albums.length > 0) await loadCollection();
+        } catch (failure) {
+            customizeMessage(failure.message);
+        }
+    }
+
+    // --- Exports, sauvegarde et restauration -------------------------------
+
+    function openBackupPanel() {
+        openSheet(`
+            <div class="sheet-head">
+                <h2>Exporter, sauvegarder, restaurer</h2>
+                <button type="button" class="icon" data-close aria-label="Fermer">&times;</button>
+            </div>
+            <div class="sheet-body">
+                <h3 class="section">Exporter ma collection</h3>
+                <p class="muted">Les fichiers sont générés à la demande et ne contiennent aucune clé ni donnée d’un autre compte.</p>
+                <p class="actions">
+                    <a class="ghost link-button" role="button" href="${basePath}/api/export.csv">Inventaire CSV</a>
+                    <a class="ghost link-button" role="button" href="${basePath}/api/export.json">Données JSON</a>
+                </p>
+                <label class="toggle"><input type="checkbox" id="backup-originals" checked> Inclure les photographies originales</label>
+                <p class="field-hint">Sans les originales, la sauvegarde ZIP reste légère mais ne conserve que les pochettes recadrées et les miniatures.</p>
+                <p class="actions">
+                    <a class="primary link-button" role="button" id="backup-zip" href="${basePath}/api/backup?originals=1">Télécharger la sauvegarde ZIP</a>
+                </p>
+                <p class="muted" id="backup-size"></p>
+
+                <h3 class="section">Restaurer une sauvegarde</h3>
+                <p class="muted">La restauration remplace entièrement le contenu de votre collection. Une sauvegarde de sécurité est créée avant toute modification.</p>
+                <label class="field">Archive ZIP
+                    <input type="file" id="restore-file" accept=".zip,application/zip,application/x-zip-compressed">
+                </label>
+                <p class="actions">
+                    <button type="button" class="primary" id="restore-check">Analyser l’archive</button>
+                </p>
+                <div id="restore-report"></div>
+                <p id="restore-message" class="field-hint" hidden></p>
+            </div>
+        `);
+
+        const originals = sheet.querySelector('#backup-originals');
+        const zip = sheet.querySelector('#backup-zip');
+        const weight = sheet.querySelector('#backup-size');
+        const updateZip = () => {
+            const include = originals.checked ? '1' : '0';
+            zip.setAttribute('href', `${basePath}/api/backup?originals=${include}`);
+            weight.textContent = include === '1'
+                ? 'Inclut les originales : archive plus lourde, sauvegarde complète.'
+                : 'Pochettes recadrées et miniatures uniquement.';
+        };
+        originals.addEventListener('change', updateZip);
+        updateZip();
+
+        let restoreToken = null;
+        const reportNode = sheet.querySelector('#restore-report');
+        const messageNode = sheet.querySelector('#restore-message');
+        const say = (text) => {
+            messageNode.hidden = !text;
+            messageNode.textContent = text || '';
+        };
+
+        sheet.querySelector('#restore-check').addEventListener('click', async () => {
+            const input = sheet.querySelector('#restore-file');
+            const file = input.files && input.files[0];
+            if (!file) {
+                say('Choisissez d’abord une archive ZIP.');
+                return;
+            }
+            say('');
+            reportNode.innerHTML = '<p class="muted">Analyse de l’archive…</p>';
+            const form = new FormData();
+            form.append('archive', file);
+            try {
+                const data = await request('/api/restore/check', { method: 'POST', form });
+                renderRestoreReport(reportNode, data.report || {});
+                restoreToken = (data.report && data.report.token) || null;
+                bindRestoreApply(reportNode, () => restoreToken, say);
+            } catch (failure) {
+                reportNode.innerHTML = '';
+                say(failure.message);
+            }
+        });
+
+        sheet.querySelector('[data-close]').addEventListener('click', closeSheet);
+    }
+
+    function renderRestoreReport(node, report) {
+        const media = report.media || {};
+        const bytes = report.media_bytes || {};
+        const count = Number(report.album_count) || 0;
+        const consequences = (report.consequences || []).map((line) => `<li>${esc(line)}</li>`).join('');
+        node.innerHTML = `
+            <dl class="account-info">
+                <dt>Format</dt><dd>${esc(String(report.format || 'ZIP') + ' · version ' + String(report.version || '—'))}</dd>
+                <dt>Collection</dt><dd>${esc(report.collection_name || '—')}</dd>
+                <dt>Exportée le</dt><dd>${esc(report.exported_at ? formatDate(report.exported_at) : '—')}</dd>
+                <dt>Albums</dt><dd>${number.format(count)}</dd>
+                <dt>Images</dt><dd>${number.format(media.originals || 0)} originales (${formatBytes(bytes.originals || 0)}) · ${number.format(media.covers || 0)} pochettes · ${number.format(media.thumbs || 0)} miniatures</dd>
+            </dl>
+            <p class="field-label">Conséquences du remplacement</p>
+            <ul class="restore-consequences">${consequences}</ul>
+            <label class="field-label" for="restore-confirm">Saisissez RESTAURER pour confirmer</label>
+            <div class="field-row">
+                <input type="text" id="restore-confirm" autocomplete="off" autocapitalize="characters" placeholder="RESTAURER">
+                <button type="button" class="primary" id="restore-apply" disabled>Remplacer ma collection</button>
+            </div>
+        `;
+    }
+
+    function bindRestoreApply(node, token, say) {
+        const field = node.querySelector('#restore-confirm');
+        const button = node.querySelector('#restore-apply');
+        field.addEventListener('input', () => {
+            button.disabled = field.value.trim().toUpperCase() !== 'RESTAURER';
+        });
+        button.addEventListener('click', async () => {
+            const tokenValue = token();
+            if (!tokenValue || button.disabled) return;
+            button.disabled = true;
+            say('Restauration en cours…');
+            try {
+                const data = await request('/api/restore/apply', {
+                    method: 'POST',
+                    body: { token: tokenValue, confirm: field.value.trim().toUpperCase() },
+                });
+                const result = data.result || {};
+                const media = result.media || {};
+                node.innerHTML = `<p class="alert">Collection restaurée : ${number.format(result.albums || 0)} album${Number(result.albums) > 1 ? 's' : ''}, `
+                    + `${number.format(media.covers || 0)} pochette${Number(media.covers) > 1 ? 's' : ''}, ${number.format(media.thumbs || 0)} miniature${Number(media.thumbs) > 1 ? 's' : ''}.`
+                    + `${result.backup ? ` Sauvegarde de sécurité : ${esc(String(result.backup))}.` : ''}</p>`;
+                say('');
+                state.importId = null;
+                await loadCollection();
+            } catch (failure) {
+                say(failure.message);
+                button.disabled = false;
+            }
+        });
     }
 
     // --- Démarrage ----------------------------------------------------------
@@ -1604,9 +2205,11 @@
                 } else if (sort === 'value' && state.sort === 'value') {
                     state.valueDir = state.valueDir < 0 ? 1 : -1;
                     localStorage.setItem('vinyle.valueDir', state.valueDir < 0 ? 'desc' : 'asc');
+                    saveDisplay({ value_dir: state.valueDir < 0 ? 'desc' : 'asc' });
                 } else {
                     state.sort = sort;
                     localStorage.setItem('vinyle.sort', state.sort);
+                    saveDisplay({ sort: sortForServer(state.sort) });
                 }
                 render();
             });
@@ -1621,6 +2224,7 @@
             state.coverSize = Number(event.target.value) || 150;
             localStorage.setItem('vinyle.coverSize', String(state.coverSize));
             applyCoverSize();
+            saveDisplay({ cover_size: state.coverSize });
         });
 
         $('#toggle-select').addEventListener('click', () => setSelecting(!state.selecting));
@@ -1631,6 +2235,7 @@
         $('#toggle-view').addEventListener('click', () => {
             state.view = state.view === 'list' ? 'grid' : 'list';
             localStorage.setItem('vinyle.view', state.view);
+            saveDisplay({ view: state.view });
             render();
         });
 

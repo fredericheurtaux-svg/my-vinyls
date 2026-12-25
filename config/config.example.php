@@ -47,6 +47,7 @@ return [
         'lifetime_minutes' => 43200,   // 30 jours
         'max_attempts' => 8,           // tentatives avant blocage temporaire
         'lock_minutes' => 15,
+        'min_password_length' => 10,   // V2 : longueur minimale imposée
     ],
 
     'upload' => [
@@ -69,6 +70,34 @@ return [
             'model' => 'deepseek-flash',
             'timeout_ms' => 60000,
         ],
+        // V2 : tarifs indicatifs (USD par million de tokens). Les valeurs
+        // intégrées à Pricing::TABLE servent de repli si cette section manque.
+        'pricing' => [
+            'usd_to_eur' => 0.92,      // taux indicatif pour l'estimation de budget
+            'models' => [
+                'deepseek-flash' => [
+                    'inputCacheMiss' => ['peak' => 0.30, 'offPeak' => 0.15],
+                    'inputCacheHit' => ['peak' => 0.006, 'offPeak' => 0.003],
+                    'output' => ['peak' => 1.20, 'offPeak' => 0.60],
+                ],
+            ],
+        ],
+    ],
+
+    // V2 : quotas par défaut des nouveaux comptes (`null` = pas de limite,
+    // `0` = interdit). Chaque compte peut ensuite être ajusté par l'admin.
+    'quotas' => [
+        'defaults' => [
+            'recognition_per_month' => null,
+            'valuation_albums_per_month' => null,
+            'budget_eur_per_month' => null,
+            'storage_mb' => null,
+            'ai_recognition' => true,
+            'ai_valuation' => true,
+            'unlimited' => false,
+        ],
+        'recognition_eur' => 0.02,      // coût forfaitaire servant au plafond de budget
+        'valuation_album_eur' => 0.002,
     ],
 
     'recognition' => [
@@ -88,5 +117,6 @@ return [
 
     'storage' => [
         'keep_backups' => 30,
+        'keep_media_backups' => 2,     // V2 : sauvegardes média conservées (bin/backup-media.php)
     ],
 ];

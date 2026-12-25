@@ -54,6 +54,19 @@ final class Context
     }
 
     /**
+     * Répertoire privé d'une collection identifiée (lecture seule, sans création).
+     * N'accepte qu'un UUID valide : jamais un chemin transmis par le navigateur.
+     */
+    public static function dir(string $collectionId): string
+    {
+        if (!self::valid($collectionId)) {
+            throw new RuntimeException('Collection inconnue.');
+        }
+
+        return Config::path('collections') . '/' . $collectionId;
+    }
+
+    /**
      * Répertoire privé de la collection courante, sous-dossiers créés au besoin.
      */
     public static function path(string ...$parts): string

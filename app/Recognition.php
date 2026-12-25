@@ -15,23 +15,37 @@ final class Recognition
     /**
      * @return array<string, mixed> enregistrement d'analyse prêt à être stocké
      */
-    public static function analyze(string $originalPath, ?string $resolution, ?Provider $provider = null): array
-    {
+    public static function analyze(
+        string $originalPath,
+        ?string $resolution,
+        ?Provider $provider = null,
+        ?string $reservation = null,
+    ): array {
         $provider ??= \Vinyle\Ai\Factory::create();
         $presetName = Presets::resolve($resolution);
         $preset = Presets::get($presetName);
 
-        $startedAt = hrtime(true);
-        $image = Images::process($originalPath, $presetName);
-        $preparedAt = hrtime(true);
+        try {
+            $startedAt = hrtime(true);
+            $image = Images::process($originalPath, $presetName);
+            $preparedAt = hrtime(true);
+        } catch (\Throwable $error) {
+            self::recordFailure($provider, $reservation, 'preparation');
+            throw $error;
+        }
 
-        $result = $provider->identifyCover([
-            'base64' => base64_encode($image['main']),
-            'mime' => $image['mime'],
-            'detail' => $preset['detail'],
-            'system' => Prompts::SYSTEM,
-            'user' => Prompts::USER,
-        ]);
+        try {
+            $result = $provider->identifyCover([
+                'base64' => base64_encode($image['main']),
+                'mime' => $image['mime'],
+                'detail' => $preset['detail'],
+                'system' => Prompts::SYSTEM,
+                'user' => Prompts::USER,
+            ]);
+        } catch (\Throwable $error) {
+            self::recordFailure($provider, $reservation, 'provider');
+            throw $error;
+        }
 
         $finishedAt = hrtime(true);
         $prediction = self::normalizePrediction($result['json']);
@@ -66,11 +80,30 @@ final class Recognition
             'model' => $provider->model(),
             'raw_json' => $result['json'],
             'created_at' => Text::nowIso(),
+            'albums' => 1,
+            'requests' => 1,
+            'success' => true,
         ];
 
-        Usage::record(Usage::RECOGNITION, $record);
+        Usage::record(Usage::RECOGNITION, $record, $reservation);
 
         return $record;
+    }
+
+    /**
+     * Trace un échec (modèle compris) et libère la réservation de quota.
+     * Une panne fournisseur reste comptée comme un appel, sans album traité.
+     */
+    private static function recordFailure(Provider $provider, ?string $reservation, string $stage): void
+    {
+        Usage::record(Usage::RECOGNITION, [
+            'provider' => $provider->name(),
+            'model' => $provider->model(),
+            'requests' => $stage === 'provider' ? 1 : 0,
+            'albums' => 0,
+            'success' => false,
+            'cost_usd' => 0.0,
+        ], $reservation);
     }
 
     /**

@@ -37,6 +37,38 @@ final class Collections
         return null;
     }
 
+    /** Renomme une collection existante. */
+    public static function rename(string $id, string $name): ?array
+    {
+        if (!Context::valid($id)) {
+            return null;
+        }
+        $name = Text::clean($name, 80);
+        if ($name === null) {
+            throw new RuntimeException('Le nom de la collection est obligatoire.');
+        }
+        $updated = null;
+
+        Store::collections()->mutate(static function (array $data) use ($id, $name, &$updated): array {
+            $data['collections'] ??= [];
+            foreach ($data['collections'] as $index => $collection) {
+                if (!is_array($collection) || ($collection['id'] ?? null) !== $id) {
+                    continue;
+                }
+                $collection['name'] = $name;
+                $collection['updated_at'] = Text::nowIso();
+                $data['collections'][$index] = $collection;
+                $data['updated_at'] = $collection['updated_at'];
+                $updated = $collection;
+                break;
+            }
+
+            return $data;
+        });
+
+        return $updated;
+    }
+
     /** Crée la collection, son répertoire privé et son fichier de préférences. */
     public static function create(string $name, string $ownerUserId, ?string $id = null): array
     {
@@ -72,11 +104,10 @@ final class Collections
                 throw new RuntimeException("Répertoire de collection inaccessible : $dir$sub");
             }
         }
-        (new Store($dir . '/settings.json', $dir . '/backups', 10))->write([
-            'version' => 1,
-            'created_at' => $now,
-            'display' => [],
-        ]);
+        // Catégories, propriétaire et affichage par défaut, propres à la collection.
+        (new Store($dir . '/settings.json', $dir . '/backups', 10))->write(
+            Settings::defaults() + ['created_at' => $now],
+        );
 
         return [
             'id' => $id,

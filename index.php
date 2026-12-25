@@ -13,6 +13,7 @@ declare(strict_types=1);
  *   php -S localhost:8080 -t <racine> <racine>/index.php
  */
 
+use Vinyle\Account;
 use Vinyle\Admin;
 use Vinyle\Ai\ProviderError;
 use Vinyle\Api;
@@ -22,12 +23,17 @@ use Vinyle\Collections;
 use Vinyle\Config;
 use Vinyle\Csrf;
 use Vinyle\DiscographyError;
+use Vinyle\Export;
 use Vinyle\HttpException;
 use Vinyle\Media;
 use Vinyle\NotFoundException;
+use Vinyle\QuotaExceeded;
 use Vinyle\Request;
 use Vinyle\Response;
+use Vinyle\Restore;
 use Vinyle\Router;
+use Vinyle\Settings;
+use Vinyle\Text;
 use Vinyle\Users;
 use Vinyle\View;
 
@@ -161,19 +167,55 @@ if (str_starts_with($path, '/api/')) {
     $router->add('POST', '/api/imports/{id}/close', static fn (array $p): never => Api::closeImport((string) $p['id']));
 
     $router->add('GET', '/api/export.csv', static fn (): never => Api::exportCsv());
+    $router->add('GET', '/api/export.json', static fn (): never => Api::exportJson());
     $router->add('GET', '/api/backup', static fn (): never => Api::backup());
+
+    // Espace personnel : informations du compte, consommation, préférences.
+    $router->add('GET', '/api/account', static fn (): never => Response::json(['account' => Account::summary()]));
+    $router->add('GET', '/api/account/usage', static function (): never {
+        $month = Request::query('month', '');
+        $month = is_string($month) && preg_match('/^\d{4}-(0[1-9]|1[0-2])$/', $month) === 1 ? $month : '';
+        Response::json(Account::usage($month));
+    });
+    $router->add('PATCH', '/api/account', static fn (): never => Response::json(['account' => Account::update(Request::payload())]));
+
+    // Personnalisation de la collection (propriétaires, catégories, styles, affichage).
+    $router->add('GET', '/api/settings', static fn (): never => Response::json(['settings' => Settings::read()]));
+    $router->add('PATCH', '/api/settings', static fn (): never => Response::json(['settings' => Settings::update(Request::payload())]));
+    foreach (['owner' => 'owner', 'category' => 'category'] as $kind) {
+        $router->add('POST', '/api/settings/' . $kind . '/remove', static function () use ($kind): never {
+            $payload = Request::payload();
+            $name = is_string($payload['name'] ?? null) ? $payload['name'] : '';
+            $reassign = Text::clean($payload['reassign'] ?? null, 60);
+            Response::json(Settings::remove($kind, $name, $reassign));
+        });
+    }
+
+    // Restauration d'une collection depuis une sauvegarde (analyse puis application confirmée).
+    $router->add('POST', '/api/restore/check', static fn (): never => Response::json(['report' => Restore::check($_FILES['archive'] ?? [])]));
+    $router->add('POST', '/api/restore/apply', static function (): never {
+        $payload = Request::payload();
+        $token = is_string($payload['token'] ?? null) ? $payload['token'] : '';
+        $confirm = is_string($payload['confirm'] ?? null) ? $payload['confirm'] : '';
+        Response::json(['result' => Restore::apply($token, $confirm)]);
+    });
 
     // Administration du site (comptes uniquement, jamais le contenu des collections).
     $router->add('GET', '/api/admin/users', static fn (): never => Admin::users());
     $router->add('POST', '/api/admin/users', static fn (): never => Admin::create());
+    $router->add('PATCH', '/api/admin/users/{id}', static fn (array $p): never => Admin::updateProfile((string) $p['id']));
     $router->add('POST', '/api/admin/users/{id}/active', static fn (array $p): never => Admin::setActive((string) $p['id']));
     $router->add('POST', '/api/admin/users/{id}/password', static fn (array $p): never => Admin::resetPassword((string) $p['id']));
     $router->add('POST', '/api/admin/users/{id}/ai', static fn (array $p): never => Admin::setAi((string) $p['id']));
+    $router->add('POST', '/api/admin/users/{id}/quotas', static fn (array $p): never => Admin::setQuotas((string) $p['id']));
+    $router->add('GET', '/api/admin/overview', static fn (): never => Admin::overview());
 
     try {
         if (!$router->dispatch($method, $path)) {
             Response::error('Route inconnue.', 404);
         }
+    } catch (QuotaExceeded $error) {
+        Response::error($error->getMessage(), 429, array_merge(['reason' => $error->reason()], $error->details()));
     } catch (NotFoundException $error) {
         Response::error($error->getMessage(), 404);
     } catch (ProviderError $error) {
@@ -256,6 +298,7 @@ $user = Auth::user();
 
 Response::html(View::render('app', [
     'counters' => ['total' => count(Collection::albums())],
+    'settings' => Settings::read(),
     'csrf' => Csrf::token(),
     'appName' => (string) Config::get('app.name', 'Mes vinyles'),
     'user' => [
@@ -268,3 +311,4 @@ Response::html(View::render('app', [
     'collectionName' => (string) (Collections::find((string) $user['collection_id'])['name'] ?? ''),
     'aiEnabled' => Auth::aiEnabled(),
 ]));
+

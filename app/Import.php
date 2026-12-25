@@ -42,6 +42,12 @@ final class Import
     {
         $state = self::require($importId);
 
+        $user = Auth::user();
+        if ($user !== null) {
+            // Photo d'origine, pochette et miniature : environ deux fois le fichier reçu.
+            Quota::assertStorage($user, (int) ($file['size'] ?? 0) * 2);
+        }
+
         $media = Media::save($file);
         $album = Collection::insert([
             'media' => ['original' => $media['original'], 'cover' => $media['cover'], 'thumb' => $media['thumb']],
@@ -128,13 +134,19 @@ final class Import
         $state['items'][$index]['attempts'] = (int) $state['items'][$index]['attempts'] + 1;
         Store::import($importId)->write($state);
 
+        $reservation = null;
         try {
             $original = Media::path('originals', (string) ($album['media']['original'] ?? ''));
             if ($original === null) {
                 throw new \RuntimeException('Photo d\'origine manquante.');
             }
 
-            $analysis = Recognition::analyze($original, $resolution);
+            $user = Auth::user();
+            if ($user !== null) {
+                $reservation = Quota::reserve($user, Quota::RECOGNITION);
+            }
+
+            $analysis = Recognition::analyze($original, $resolution, null, $reservation);
             $patch = [
                 'artist' => $analysis['artist'],
                 'album' => $analysis['album'],
@@ -156,7 +168,19 @@ final class Import
                 'item' => $state['items'][$index],
                 'progress' => self::counters($state),
             ];
+        } catch (QuotaExceeded $error) {
+            $state = self::require($importId);
+            $state['items'][$index]['attempts'] = max(0, (int) $state['items'][$index]['attempts'] - 1);
+            $state['items'][$index]['status'] = 'pending';
+            $state['items'][$index]['error'] = null;
+            $state['updated_at'] = Text::nowIso();
+            Store::import($importId)->write($state);
+
+            throw $error;
         } catch (\Throwable $error) {
+            if ($reservation !== null) {
+                Quota::release($reservation);
+            }
             Log::warn('Reconnaissance impossible', ['album' => $album['id'], 'error' => $error->getMessage()]);
 
             $state = self::require($importId);
