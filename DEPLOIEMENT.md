@@ -131,6 +131,16 @@ bye
 EOF
 ```
 
+Le même envoi se fait en une commande avec `bin/deploy.sh`, qui applique ces
+exclusions et sait ne téléverser qu'un fichier après un correctif :
+
+```bash
+export SITE='exemple.ch' USER='moncompte' PASS='mon-mot-de-passe-sftp' REMOTE='/sites/exemple.ch'
+./bin/deploy.sh                     # miroir complet
+./bin/deploy.sh --only index.php    # un seul fichier (répétable)
+./bin/deploy.sh --dry-run           # montre le script lftp sans se connecter
+```
+
 `var/` est exclu : il doit rester intact d'un déploiement à l'autre (comptes,
 collections, données et photos). `config/config.php` est exclu aussi : la
 configuration du serveur (clé API, `auth.password_hash` utilisé seulement par la
