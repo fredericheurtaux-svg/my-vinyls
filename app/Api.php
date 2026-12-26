@@ -72,6 +72,12 @@ final class Api
         $data = Collection::read();
         $data['counters'] = self::counters();
 
+        // La valorisation n'est communiquée qu'aux gestionnaires : un lecteur ne
+        // reçoit aucune estimation, même si elle est enregistrée sur l'album.
+        if (!Auth::canWrite()) {
+            $data['albums'] = Collection::withoutMarket($data['albums']);
+        }
+
         Response::json($data);
     }
 

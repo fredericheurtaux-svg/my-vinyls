@@ -2255,6 +2255,17 @@ Context::assertWrite();
 Context::set(null);
 checkTrue('lecteur · contexte forcé neutralise le contrôle d\'écriture', true);
 
+// La valorisation n'est jamais transmise à un lecteur.
+$valuedAlbums = [
+    ['id' => 'a', 'artist' => 'Artiste A', 'market' => ['low_eur' => 20, 'high_eur' => 30, 'value_eur' => 25]],
+    ['id' => 'b', 'artist' => 'Artiste B'],
+];
+$readerAlbums = Collection::withoutMarket($valuedAlbums);
+checkTrue('lecteur · estimation retirée de l\'album', !array_key_exists('market', $readerAlbums[0]));
+check('lecteur · album sans estimation conservé', $readerAlbums[1]['artist'], 'Artiste B');
+check('lecteur · nombre d\'albums inchangé', count($readerAlbums), 2);
+check('gestionnaire · estimation conservée côté données', $valuedAlbums[0]['market']['value_eur'], 25);
+
 // Isolation : le lecteur ne voit jamais la collection 2
 checkTrue('lecteur · collection 2 absente de ses accès', !array_key_exists($v3Coll2, Auth::collections()));
 check('lecteur · accès à la collection 2 refusé', Permissions::roleFor($inviteeId, $v3Coll2), null);

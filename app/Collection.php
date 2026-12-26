@@ -32,6 +32,22 @@ final class Collection
         ];
     }
 
+    /**
+     * Retire les estimations de valeur : elles ne sont communiquées qu'au
+     * gestionnaire de la collection, jamais à un lecteur.
+     *
+     * @param list<array<string, mixed>> $albums
+     * @return list<array<string, mixed>>
+     */
+    public static function withoutMarket(array $albums): array
+    {
+        return array_map(static function (array $album): array {
+            unset($album['market']);
+
+            return $album;
+        }, $albums);
+    }
+
     /** @return list<array<string, mixed>> */
     public static function albums(): array
     {

@@ -412,6 +412,10 @@ renvoyés par l'API), jamais des montants facturés.
   interdites (`#readonly-badge`) et désactive les réglages d'affichage.
   `Account::summary()` neutralise statistiques, quotas et stockage pour un
   lecteur ; `Account::usage()` lève la même exception.
+- **valorisation masquée** : `Api::collection()` retire le bloc `market` de
+  chaque album pour un lecteur (`Collection::withoutMarket()`), et l'interface
+  n'affiche ni prix, ni total, ni filtre/tri par valeur, ni rubrique
+  « Valorisation » ou « Valeur cumulée » en lecture seule.
 - **invitations** (`app/Invitations.php`, `var/invitations.json`) : depuis la
   page « Partage » (`/share`), le gestionnaire invite une personne par e-mail
   (48 h par défaut, `security.invitation_hours`). Si un compte vérifié existe

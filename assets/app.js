@@ -77,6 +77,8 @@
     });
 
     function valueOf(album) {
+        // Un lecteur ne voit jamais la valorisation de la collection.
+        if (readOnly) return null;
         const value = Number(album && album.market ? album.market.value_eur : NaN);
         return Number.isFinite(value) && value > 0 ? value : null;
     }
@@ -222,14 +224,16 @@
 
         const values = albums.map(valueOf).filter((value) => value !== null);
         const parts = [`<span>${number.format(albums.length)} vinyle${albums.length > 1 ? 's' : ''}</span>`];
-        if (values.length === 0) {
-            parts.push('<span>aucun valorisé</span>');
-        } else {
-            const sum = values.reduce((acc, value) => acc + value, 0);
-            parts.push(`<span>${number.format(values.length)} valorisé${values.length > 1 ? 's' : ''}</span>`);
-            parts.push(`<strong>${esc(euroText(sum))}</strong>`);
-            if (values.length < albums.length) {
-                parts.push('<span class="partial">valorisation partielle</span>');
+        if (!readOnly) {
+            if (values.length === 0) {
+                parts.push('<span>aucun valorisé</span>');
+            } else {
+                const sum = values.reduce((acc, value) => acc + value, 0);
+                parts.push(`<span>${number.format(values.length)} valorisé${values.length > 1 ? 's' : ''}</span>`);
+                parts.push(`<strong>${esc(euroText(sum))}</strong>`);
+                if (values.length < albums.length) {
+                    parts.push('<span class="partial">valorisation partielle</span>');
+                }
             }
         }
 
@@ -247,6 +251,10 @@
         const unvalued = state.albums.length - valued;
         if (pending === 0) state.pendingOnly = false;
         if (unvalued === 0) state.unvaluedOnly = false;
+        if (readOnly) {
+            state.unvaluedOnly = false;
+            if (state.sort === 'value') state.sort = 'artist';
+        }
 
         const albums = visibleAlbums();
 
@@ -388,21 +396,21 @@
                     ${pending ? '<button type="button" class="ghost" data-action="validate">Valider</button>' : ''}
                     <button type="button" class="ghost" data-action="delete">Supprimer</button>`}
                 </div>
-                <details>
+                ${readOnly ? '' : `<details>
                     <summary>Valorisation</summary>
                     <p>${value !== null
                         ? `${esc(euroText(market.low_eur ?? value))} – ${esc(euroText(market.high_eur ?? value))} · moyenne ${esc(euroText(value))}`
                         : 'Non valorisé'}</p>
-                    ${readOnly ? '' : `<form class="stack" id="market-form">
+                    <form class="stack" id="market-form">
                         <label>Valeur basse (€)<input type="number" name="low" min="0" step="0.01" inputmode="decimal" value="${esc(market.low_eur ?? '')}"></label>
                         <label>Valeur haute (€)<input type="number" name="high" min="0" step="0.01" inputmode="decimal" value="${esc(market.high_eur ?? '')}"></label>
                         <div class="actions">
                             <button type="submit" class="ghost">Enregistrer</button>
                             <span class="muted" id="market-state"></span>
                         </div>
-                    </form>`}
+                    </form>
                     ${market.checked_at ? `<p class="muted">Estimé le ${esc(formatDate(market.checked_at))}${market.source ? ` · ${esc(market.source)}` : ''}</p>` : ''}
-                </details>
+                </details>`}
                 <details>
                     <summary>Informations</summary>
                     <dl>
@@ -1182,7 +1190,7 @@
     }
 
     function selectionSummary(ids) {
-        if (ids.length === 0) return '';
+        if (ids.length === 0 || readOnly) return '';
         const values = ids.map(findAlbum).map(valueOf).filter((value) => value !== null);
         if (values.length === 0) return 'Aucun vinyle valorisé';
         const total = values.reduce((sum, value) => sum + value, 0);
