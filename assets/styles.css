@@ -191,13 +191,30 @@ a {
 
 .sorts {
     display: flex;
-    gap: 4px;
+    align-items: center;
+    gap: 10px;
     margin-top: 8px;
     overflow-x: auto;
     scrollbar-width: none;
 }
 
 .sorts::-webkit-scrollbar {
+    display: none;
+}
+
+.sorts-group {
+    display: flex;
+    gap: 4px;
+    flex: none;
+}
+
+/* Séparateur entre le groupe des tris et celui des filtres. */
+.sorts-group.filters:not(:empty) {
+    padding-left: 10px;
+    border-left: 1px solid var(--border);
+}
+
+.sorts-group[hidden] {
     display: none;
 }
 
@@ -214,6 +231,30 @@ a {
     background: var(--accent-soft);
     color: var(--accent);
     font-weight: 600;
+}
+
+/* Un filtre actif se distingue d'un tri actif par son contour et sa croix. */
+.sorts-group.filters button[aria-pressed="true"] {
+    box-shadow: inset 0 0 0 1px currentColor;
+    padding-right: 6px;
+}
+
+.sorts-group.filters .chip-x {
+    display: none;
+    margin-left: 4px;
+    font-size: 1.05em;
+    line-height: 1;
+    opacity: .85;
+}
+
+.sorts-group.filters button[aria-pressed="true"] .chip-x {
+    display: inline-block;
+}
+
+.sorts .dir {
+    margin-left: 4px;
+    font-size: .9em;
+    line-height: 1;
 }
 
 /* --- Collection ---------------------------------------------------------- */
@@ -897,10 +938,6 @@ textarea {
     background: var(--accent-soft);
     color: var(--accent);
     font-weight: 600;
-}
-
-.sorts .dir {
-    font-size: .8em;
 }
 
 /* Synthèse de la collection filtrée : calcul local, aucun appel réseau */

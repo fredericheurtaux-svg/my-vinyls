@@ -43,7 +43,7 @@ final class Settings
             'cover_size' => 150,
             'view' => 'grid',
             'sort' => 'artist',
-            'value_dir' => 'desc',
+            'sort_dir' => null,
             'resolution' => null,
         ];
     }
@@ -199,8 +199,11 @@ final class Settings
         if (in_array($data['sort'] ?? null, self::SORTS, true)) {
             $display['sort'] = $data['sort'];
         }
-        if (in_array($data['value_dir'] ?? null, ['asc', 'desc'], true)) {
-            $display['value_dir'] = $data['value_dir'];
+        // `sort_dir` s'applique à tous les tris ; `value_dir` (ancien réglage propre au
+        // tri par valeur) est encore accepté pour ne pas perdre la préférence existante.
+        $sortDir = $data['sort_dir'] ?? $data['value_dir'] ?? null;
+        if (in_array($sortDir, ['asc', 'desc'], true)) {
+            $display['sort_dir'] = $sortDir;
         }
         if (array_key_exists('resolution', $data)) {
             $display['resolution'] = Presets::resolve(is_string($data['resolution']) ? $data['resolution'] : null);

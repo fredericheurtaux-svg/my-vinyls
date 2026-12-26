@@ -13,7 +13,14 @@
 
     // Préférences d'affichage : le stockage local prime, sinon celles de la collection.
     const serverDisplay = (boot.settings && boot.settings.display) || {};
-    const storedValueDir = localStorage.getItem('vinyle.valueDir');
+    const initialSort = localStorage.getItem('vinyle.sort') || sortForUi(serverDisplay.sort) || 'artist';
+    // Sens naturel de chaque tri : artiste et titre croissants, ajout et valeur (du plus
+    // récent au plus ancien, du plus cher au moins cher) décroissants.
+    const naturalDir = { artist: 1, title: 1, year: 1, added: -1, value: -1 };
+    const storedSortDir = localStorage.getItem('vinyle.sortDir')
+        || (initialSort === 'value' ? localStorage.getItem('vinyle.valueDir') : '')
+        || serverDisplay.sort_dir
+        || '';
 
     const state = {
         albums: [],
@@ -21,8 +28,8 @@
         meta: null,
         settings: boot.settings || null,
         query: '',
-        sort: localStorage.getItem('vinyle.sort') || sortForUi(serverDisplay.sort) || 'artist',
-        valueDir: storedValueDir ? (storedValueDir === 'asc' ? 1 : -1) : (serverDisplay.value_dir === 'asc' ? 1 : -1),
+        sort: initialSort,
+        sortDir: storedSortDir === 'asc' ? 1 : storedSortDir === 'desc' ? -1 : (naturalDir[initialSort] || 1),
         view: localStorage.getItem('vinyle.view') || serverDisplay.view || 'grid',
         pendingOnly: false,
         owner: '',
@@ -157,33 +164,38 @@
             albums = albums.filter((album) => valueOf(album) === null);
         }
 
-        const sorted = [...albums];
+        return [...albums].sort(compareAlbums);
+    }
+
+    // Comparaison unique pour tous les tris : la direction s'inverse au second clic
+    // sur le tri actif. Une valeur absente (année 0, album non valorisé) reste en fin
+    // de liste quel que soit le sens.
+    function compareAlbums(a, b) {
+        const dir = state.sortDir < 0 ? -1 : 1;
+
         if (state.sort === 'title') {
-            sorted.sort((a, b) => collator.compare(a.album || '', b.album || '') || collator.compare(a.artist || '', b.artist || ''));
-        } else if (state.sort === 'year') {
-            sorted.sort((a, b) => {
-                const left = Number(a.year) || 0;
-                const right = Number(b.year) || 0;
-                if (left === right) return collator.compare(a.artist || '', b.artist || '');
-                if (left === 0) return 1;
-                if (right === 0) return -1;
-                return left - right;
-            });
-        } else if (state.sort === 'added') {
-            sorted.sort((a, b) => String(b.added_at || '').localeCompare(String(a.added_at || '')));
-        } else if (state.sort === 'value') {
-            sorted.sort((a, b) => {
-                const left = valueOf(a);
-                const right = valueOf(b);
-                if (left === null && right === null) return collator.compare(a.artist || '', b.artist || '');
-                if (left === null) return 1;
-                if (right === null) return -1;
-                return state.valueDir * (left - right);
-            });
-        } else {
-            sorted.sort((a, b) => collator.compare(a.artist || '', b.artist || '') || collator.compare(a.album || '', b.album || ''));
+            return dir * (collator.compare(a.album || '', b.album || '') || collator.compare(a.artist || '', b.artist || ''));
         }
-        return sorted;
+        if (state.sort === 'year') {
+            const left = Number(a.year) || 0;
+            const right = Number(b.year) || 0;
+            if (left === right) return collator.compare(a.artist || '', b.artist || '');
+            if (left === 0) return 1;
+            if (right === 0) return -1;
+            return dir * (left - right);
+        }
+        if (state.sort === 'added') {
+            return dir * String(a.added_at || '').localeCompare(String(b.added_at || ''));
+        }
+        if (state.sort === 'value') {
+            const left = valueOf(a);
+            const right = valueOf(b);
+            if (left === null && right === null) return collator.compare(a.artist || '', b.artist || '');
+            if (left === null) return 1;
+            if (right === null) return -1;
+            return dir * (left - right);
+        }
+        return dir * (collator.compare(a.artist || '', b.artist || '') || collator.compare(a.album || '', b.album || ''));
     }
 
     function card(album) {
@@ -253,7 +265,12 @@
         if (unvalued === 0) state.unvaluedOnly = false;
         if (readOnly) {
             state.unvaluedOnly = false;
-            if (state.sort === 'value') state.sort = 'artist';
+            // La valorisation n'est pas exposée en lecture seule : le tri par valeur
+            // retombe sur l'artiste dans son sens naturel.
+            if (state.sort === 'value') {
+                state.sort = 'artist';
+                state.sortDir = naturalDir.artist;
+            }
         }
 
         const albums = visibleAlbums();
@@ -274,20 +291,41 @@
         const total = state.counters.total || state.albums.length;
         $('#count').textContent = total === 1 ? '1 vinyle' : `${number.format(total)} vinyles`;
 
-        const chip = $('#filter-pending');
-        chip.hidden = pending === 0;
-        chip.textContent = `${pending} à valider`;
-        chip.classList.toggle('is-active', state.pendingOnly);
+        // Tris : un seul actif, flèche de sens sur celui-là.
+        const valueButton = $('#sort-value');
+        valueButton.hidden = valued === 0 || readOnly;
+        document.querySelectorAll('.sorts-group button[data-sort]').forEach((button) => {
+            const active = button.dataset.sort === state.sort;
+            button.classList.toggle('is-active', active);
+            button.setAttribute('aria-pressed', String(active));
+            const arrow = button.querySelector('.dir');
+            if (arrow) {
+                arrow.hidden = !active;
+                arrow.textContent = state.sortDir < 0 ? '↓' : '↑';
+            }
+            button.title = active
+                ? (state.sortDir < 0 ? 'Tri décroissant — cliquer pour inverser' : 'Tri croissant — cliquer pour inverser')
+                : '';
+        });
 
-        const valueChip = $('#filter-value');
-        valueChip.hidden = valued === 0;
-        valueChip.classList.toggle('is-active', state.sort === 'value');
-        $('#value-dir').textContent = state.valueDir < 0 ? '↓' : '↑';
+        // Filtres : état actif visible (aria-pressed) et croix de retrait.
+        const chip = $('#filter-pending');
+        chip.hidden = pending === 0 && !state.pendingOnly;
+        chip.classList.toggle('is-active', state.pendingOnly);
+        chip.setAttribute('aria-pressed', String(state.pendingOnly));
+        chip.querySelector('.txt').textContent = `${pending} à valider`;
+        chip.title = state.pendingOnly ? 'Retirer le filtre' : 'Afficher seulement les vinyles à valider';
 
         const unvaluedChip = $('#filter-unvalued');
-        unvaluedChip.hidden = valued === 0 || unvalued === 0;
-        unvaluedChip.textContent = `Non valorisés · ${number.format(unvalued)}`;
+        unvaluedChip.hidden = (valued === 0 || unvalued === 0 || readOnly) && !state.unvaluedOnly;
         unvaluedChip.classList.toggle('is-active', state.unvaluedOnly);
+        unvaluedChip.setAttribute('aria-pressed', String(state.unvaluedOnly));
+        unvaluedChip.querySelector('.txt').textContent = `Non valorisés · ${number.format(unvalued)}`;
+        unvaluedChip.title = state.unvaluedOnly ? 'Retirer le filtre' : 'Afficher seulement les vinyles non valorisés';
+
+        // Pas de filtre disponible : le groupe et son séparateur disparaissent.
+        const filters = document.querySelector('.sorts-group.filters');
+        if (filters) filters.hidden = chip.hidden && unvaluedChip.hidden;
 
         renderOwners();
         applyCoverSize();
@@ -298,10 +336,6 @@
         $('#view-icon').innerHTML = state.view === 'list'
             ? '<path d="M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z"/>'
             : '<path d="M4 6h16M4 12h16M4 18h16"/>';
-
-        document.querySelectorAll('.sorts button[data-sort]').forEach((button) => {
-            button.classList.toggle('is-active', button.dataset.sort === state.sort);
-        });
 
         renderSelection();
     }
@@ -1697,6 +1731,8 @@
             state.settings = { owners: [], categories: [], styles: [], display: {} };
         }
         const display = Object.assign({}, state.settings.display || {}, patch);
+        // Ancien réglage propre au tri par valeur, remplacé par `sort_dir`.
+        delete display.value_dir;
         state.settings.display = display;
         // Un lecteur ne peut pas enregistrer de préférences côté serveur : le stockage local suffit.
         if (readOnly) return;
@@ -2396,21 +2432,30 @@
             render();
         });
 
-        document.querySelectorAll('.sorts button[data-sort]').forEach((button) => {
+        document.querySelectorAll('.sorts-group button[data-sort]').forEach((button) => {
             button.addEventListener('click', () => {
                 const sort = button.dataset.sort;
-                if (sort === 'pending') {
-                    state.pendingOnly = !state.pendingOnly;
-                } else if (sort === 'unvalued') {
-                    state.unvaluedOnly = !state.unvaluedOnly;
-                } else if (sort === 'value' && state.sort === 'value') {
-                    state.valueDir = state.valueDir < 0 ? 1 : -1;
-                    localStorage.setItem('vinyle.valueDir', state.valueDir < 0 ? 'desc' : 'asc');
-                    saveDisplay({ value_dir: state.valueDir < 0 ? 'desc' : 'asc' });
+                if (state.sort === sort) {
+                    // Second clic sur le tri actif : on inverse le sens.
+                    state.sortDir = state.sortDir < 0 ? 1 : -1;
                 } else {
                     state.sort = sort;
-                    localStorage.setItem('vinyle.sort', state.sort);
-                    saveDisplay({ sort: sortForServer(state.sort) });
+                    state.sortDir = naturalDir[sort] || 1;
+                }
+                const dir = state.sortDir < 0 ? 'desc' : 'asc';
+                localStorage.setItem('vinyle.sort', state.sort);
+                localStorage.setItem('vinyle.sortDir', dir);
+                saveDisplay({ sort: sortForServer(state.sort), sort_dir: dir });
+                render();
+            });
+        });
+
+        document.querySelectorAll('.sorts-group button[data-filter]').forEach((button) => {
+            button.addEventListener('click', () => {
+                if (button.dataset.filter === 'pending') {
+                    state.pendingOnly = !state.pendingOnly;
+                } else if (button.dataset.filter === 'unvalued') {
+                    state.unvaluedOnly = !state.unvaluedOnly;
                 }
                 render();
             });

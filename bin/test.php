@@ -905,7 +905,7 @@ section('V2 · réglages et personnalisation');
 $defaults = Settings::defaults();
 check('settings · propriétaire par défaut', $defaults['owners'], ['Moi']);
 check('settings · catégories par défaut', count($defaults['categories']), 8);
-check('settings · affichage par défaut', $defaults['display'], ['cover_size' => 150, 'view' => 'grid', 'sort' => 'artist', 'value_dir' => 'desc', 'resolution' => null]);
+check('settings · affichage par défaut', $defaults['display'], ['cover_size' => 150, 'view' => 'grid', 'sort' => 'artist', 'sort_dir' => null, 'resolution' => null]);
 check('settings · noms dédoublonnés', Settings::names(['Rock', 'rock', ' Rock ', '', null]), ['Rock']);
 check('settings · liste non tableau', Settings::names('Rock'), []);
 check('settings · taille minimale', Settings::display(['cover_size' => 10])['cover_size'], 80);
@@ -913,20 +913,22 @@ check('settings · taille maximale', Settings::display(['cover_size' => 999])['c
 check('settings · taille non numérique', Settings::display(['cover_size' => 'abc'])['cover_size'], 150);
 check('settings · vue inconnue', Settings::display(['view' => 'mosaic'])['view'], 'grid');
 check('settings · tri inconnu', Settings::display(['sort' => 'price'])['sort'], 'artist');
-check('settings · sens inconnu', Settings::display(['value_dir' => 'up'])['value_dir'], 'desc');
+check('settings · sens inconnu', Settings::display(['sort_dir' => 'up'])['sort_dir'], null);
+check('settings · sens décroissant', Settings::display(['sort_dir' => 'desc'])['sort_dir'], 'desc');
+check('settings · ancien réglage de sens repris', Settings::display(['value_dir' => 'asc'])['sort_dir'], 'asc');
 check('settings · résolution inconnue', Settings::display(['resolution' => 'inconnu'])['resolution'], 'p1024');
 
 $settingsA = Settings::update([
     'owners' => ['Moi', 'Autre'],
     'categories' => ['Classiques', 'Rock / Pop', 'Jazz / Soul'],
-    'display' => ['cover_size' => 999, 'view' => 'list', 'sort' => 'value', 'value_dir' => 'asc'],
+    'display' => ['cover_size' => 999, 'view' => 'list', 'sort' => 'value', 'sort_dir' => 'asc'],
 ]);
 check('settings · propriétaires mis à jour', $settingsA['owners'], ['Moi', 'Autre']);
 check('settings · catégories mises à jour', count($settingsA['categories']), 3);
 check('settings · affichage borné', $settingsA['display']['cover_size'], 400);
 check('settings · vue liste', $settingsA['display']['view'], 'list');
 check('settings · tri valeur', $settingsA['display']['sort'], 'value');
-check('settings · sens croissant', $settingsA['display']['value_dir'], 'asc');
+check('settings · sens croissant', $settingsA['display']['sort_dir'], 'asc');
 check('settings · version', Settings::read($collA)['version'], 1);
 check('settings · autres collections intactes', Settings::read($collB), Settings::normalize(Settings::defaults()));
 

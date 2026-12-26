@@ -546,10 +546,21 @@ local, en JavaScript natif et Canvas, sans bibliothèque externe ni service tier
 
 ## Interface
 
-Page d'accueil = la collection : recherche instantanée, tri (artiste, titre,
-date d'ajout, valeur, à valider), bascule liste / mosaïque, curseur de taille des
-pochettes (80–300 px, mémorisé dans le navigateur), filtre par propriétaire et
-filtre « non valorisés », action « Ajouter des vinyles ». Chaque album se résume à
+Page d'accueil = la collection : recherche instantanée, bascule liste / mosaïque,
+curseur de taille des pochettes (80–300 px, mémorisé dans le navigateur), filtre
+par propriétaire, action « Ajouter des vinyles ». La barre « Trier et filtrer »
+regroupe deux familles de boutons :
+
+- **Trier** : artiste, titre, date d'ajout, valeur. Un clic sur un tri l'active
+  dans son sens naturel (artiste et titre croissants ; ajout et valeur
+  décroissants), un second clic inverse le sens, signalé par une flèche ↑ ou ↓
+  sur le bouton actif. Le tri et le sens sont mémorisés (réglage serveur
+  `sort_dir`, ancien `value_dir` encore lu).
+- **Filtrer** : « N à valider » et « Non valorisés · N ». Un filtre actif change
+  d'aspect (fond accentué et contour) et affiche une croix × qui le retire ;
+  un clic sur le bouton lui-même le désactive aussi. Le groupe disparaît quand
+  aucun filtre n'est disponible et « Valeur »/« Non valorisés » sont masqués en
+  lecture seule. Chaque album se résume à
 sa pochette, son artiste et son titre, avec le propriétaire puis la valeur
 moyenne en légendes discrètes. La fiche détaillée ouvre les informations
 secondaires puis, replié, le bloc **Diagnostic** (fournisseur, résolution,

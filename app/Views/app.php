@@ -8,7 +8,7 @@ declare(strict_types=1);
 /** @var array{login:string,display_name:string,role:string,is_admin:bool,ai_enabled:bool} $user */
 /** @var array{id:string,name:string,role:string,can_write:bool,read_only:bool} $collection */
 /** @var list<array{id:string,name:string,manager:string,role:string}> $collections */
-/** @var array{version:int,owners:list<string>,categories:list<string>,styles:list<string>,display:array{cover_size:int,view:string,sort:string,value_dir:string,resolution:?string}} $settings */
+/** @var array{version:int,owners:list<string>,categories:list<string>,styles:list<string>,display:array{cover_size:int,view:string,sort:string,sort_dir:?string,resolution:?string}} $settings */
 
 use Vinyle\View;
 ?>
@@ -66,13 +66,17 @@ use Vinyle\View;
             </button>
         </div>
 
-        <div class="sorts" role="group" aria-label="Trier et filtrer">
-            <button type="button" data-sort="artist" class="is-active">Artiste</button>
-            <button type="button" data-sort="title">Titre</button>
-            <button type="button" data-sort="added">Ajout</button>
-            <button type="button" data-sort="value" id="filter-value" hidden>Valeur <span class="dir" id="value-dir">&darr;</span></button>
-            <button type="button" data-sort="pending" id="filter-pending" hidden></button>
-            <button type="button" data-sort="unvalued" id="filter-unvalued" hidden>Non valorisés</button>
+        <div class="sorts">
+            <div class="sorts-group" role="group" aria-label="Trier par">
+                <button type="button" data-sort="artist" class="is-active" aria-pressed="true">Artiste<span class="dir" aria-hidden="true" hidden></span></button>
+                <button type="button" data-sort="title" aria-pressed="false">Titre<span class="dir" aria-hidden="true" hidden></span></button>
+                <button type="button" data-sort="added" aria-pressed="false">Ajout<span class="dir" aria-hidden="true" hidden></span></button>
+                <button type="button" data-sort="value" id="sort-value" aria-pressed="false" hidden>Valeur<span class="dir" aria-hidden="true" hidden></span></button>
+            </div>
+            <div class="sorts-group filters" role="group" aria-label="Filtrer">
+                <button type="button" data-filter="pending" id="filter-pending" aria-pressed="false" hidden><span class="txt"></span><span class="chip-x" aria-hidden="true">&times;</span></button>
+                <button type="button" data-filter="unvalued" id="filter-unvalued" aria-pressed="false" hidden><span class="txt">Non valorisés</span><span class="chip-x" aria-hidden="true">&times;</span></button>
+            </div>
         </div>
 
         <div class="tools">
